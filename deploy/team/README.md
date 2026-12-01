@@ -9,3 +9,11 @@ The team SPA uses GitHub App sign-in and restricts access to the private reposit
 5. Serve `packages/app/dist-team` using the included Nginx example. Set the site's TLS and root paths, and point the systemd service at the release directory.
 
 Run backend tests with `node --test deploy/team/*.test.mjs`.
+
+## LAN access
+
+The default deployment uses GitHub OAuth. LAN mode grants everyone at the trusted network ingress read-only access to the configured repositories through the GitHub App.
+
+1. Set the actual site, TLS paths, and trusted source ranges in `nginx.lan.conf`. Exclude hosts that can forward untrusted traffic. Use the LAN configuration in place of the OAuth/Nginx configuration for the site.
+2. Generate a 32-byte random hex value. As root, save it in `/etc/pulls-review-team/lan-gateway-secret` and configure Nginx to send the same value using `proxy_set_header X-Pulls-Review-Access` in `/etc/nginx/pulls-review-team-lan-header.conf`. Restrict both files to root, and keep the team API bound to loopback.
+3. Install `lan-access.service.conf` as a systemd drop-in for the team service. Test the Nginx configuration, restart the team service, and reload Nginx. Verify a login-free read from a trusted client and a denied request from outside the network allowlist.

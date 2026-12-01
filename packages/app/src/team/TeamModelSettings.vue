@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import ActionButton from '@antfu/design/components/Action/ActionButton.vue'
 import FormField from '@antfu/design/components/Form/FormField.vue'
-import { computed, onMounted } from 'vue'
+import { computed, inject, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import ModelPicker from '../components/settings/ModelPicker.vue'
 import { useTeamReviewModels } from './review-models'
-import { teamLoginUrl } from './session'
+import { teamAccessModeKey, teamLoginUrl } from './session'
 
 const { locale } = useI18n()
+const accessMode = inject(teamAccessModeKey, undefined)
 const isChinese = computed(() => locale.value.startsWith('zh'))
 const { state, selectedModel, options, load } = useTeamReviewModels()
 
@@ -38,7 +39,7 @@ onMounted(() => load())
       </p>
     </template>
     <div v-else class="flex items-center gap-2 text-sm" role="status">
-      <template v-if="state.kind === 'signed-out'">
+      <template v-if="state.kind === 'signed-out' && accessMode !== 'lan'">
         <span>{{ isChinese ? '登录已过期。' : 'Your session has expired.' }}</span>
         <ActionButton size="sm" :href="teamLoginUrl()">
           {{ isChinese ? '使用 GitHub 登录' : 'Sign in with GitHub' }}

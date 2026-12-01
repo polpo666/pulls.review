@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import ActionIconButton from '@antfu/design/components/Action/ActionIconButton.vue'
+import { inject } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { openSettings, settingsModalOpen } from '../state/settingsModal'
+import { teamAccessModeKey } from '../team/session'
 import DarkToggle from './DarkToggle.vue'
 import LanguageMenu from './LanguageMenu.vue'
 import SettingsModal from './settings/SettingsModal.vue'
@@ -18,6 +20,7 @@ defineProps<{
  */
 const isEmbedded = import.meta.env.PR_EMBED
 const isTeam = import.meta.env.PR_TEAM
+const accessMode = isTeam ? inject(teamAccessModeKey, undefined) : undefined
 const { locale } = useI18n()
 </script>
 
@@ -27,7 +30,7 @@ const { locale } = useI18n()
     <LanguageMenu v-if="!isTeam" />
     <ActionIconButton icon="i-ph:gear-duotone" :label="$t('common.settings')" :tooltip="$t('common.settings')" @click="openSettings()" />
     <DarkToggle v-if="!isEmbedded" />
-    <form v-if="isTeam" method="post" action="/auth/logout">
+    <form v-if="isTeam && accessMode !== 'lan'" method="post" action="/auth/logout">
       <ActionIconButton type="submit" icon="i-ph:sign-out-duotone" :label="locale.startsWith('zh') ? '退出登录' : 'Sign out'" />
     </form>
   </div>

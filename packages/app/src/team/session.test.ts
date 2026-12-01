@@ -1,16 +1,25 @@
 import { describe, expect, it } from 'vitest'
-import { authorizedTeamRepositories, teamLoginUrl } from './session'
+import { parseTeamSession, readTeamAccessMode, teamLoginUrl } from './session'
 
 describe('team repository access', () => {
   it('uses only the authorized repositories configured for the team', () => {
-    expect(authorizedTeamRepositories({ repositories: [
+    expect(parseTeamSession({ repositories: [
       'example-team/product-international',
       'another-org/product-platform',
       'example-team/unconfigured',
       'example-team/product-miniapp',
       'example-team/product-miniapp',
-    ] })).toEqual(['product-international', 'product-miniapp'])
-    expect(() => authorizedTeamRepositories({ login: 'team-user' })).toThrow()
+    ] })).toEqual({ accessMode: 'oauth', repositories: ['product-international', 'product-miniapp'] })
+    expect(() => parseTeamSession({ login: 'team-user' })).toThrow()
+  })
+
+  it('accepts allowlisted LAN access without a viewer identity', () => {
+    expect(parseTeamSession({ accessMode: 'lan', repositories: ['example-team/product-platform'] })).toEqual({
+      accessMode: 'lan',
+      repositories: ['product-platform'],
+    })
+    expect(readTeamAccessMode({ accessMode: 'lan' })).toBe('lan')
+    expect(readTeamAccessMode({})).toBeUndefined()
   })
 
   it('keeps a direct review link for every configured repository', () => {

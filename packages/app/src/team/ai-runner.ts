@@ -6,7 +6,6 @@ import * as v from 'valibot'
 import { settings } from '../state/settings'
 import { isTeamRepository, TEAM_OWNER } from './repository'
 import { useTeamReviewModels } from './review-models'
-import { teamLoginUrl } from './session'
 
 const POLL_INTERVAL_MS = 4000
 const JobSchema = v.variant('state', [
@@ -24,7 +23,15 @@ function analysisUnavailable() {
   return teamMessage('暂时无法读取 AI 分析。', 'AI analysis is temporarily unavailable.')
 }
 
-async function requestJob(url: string, method: 'GET' | 'POST', signal: AbortSignal, allowIdle = false) {
+interface JobRequest {
+  url: string
+  method: 'GET' | 'POST'
+  signal: AbortSignal
+  allowIdle?: boolean
+  onUnauthorized?: () => void
+}
+
+async function requestJob({ url, method, signal, onUnauthorized, allowIdle = false }: JobRequest) {
   signal.throwIfAborted()
   const response = await fetch(url, {
     method,
@@ -37,8 +44,8 @@ async function requestJob(url: string, method: 'GET' | 'POST', signal: AbortSign
   if (response.status === 404 && allowIdle)
     return
   if (response.status === 401) {
-    window.location.assign(teamLoginUrl())
-    throw new Error(teamMessage('登录已过期。', 'Your session has expired.'))
+    onUnauthorized?.()
+    throw new Error(analysisUnavailable())
   }
   if (response.status === 409)
     throw new Error(teamMessage('PR 已更新，请刷新后重新分析。', 'This pull request has changed. Refresh before analyzing again.'))
@@ -68,7 +75,7 @@ function waitForPoll(signal: AbortSignal): Promise<void> {
   })
 }
 
-export function createTeamLlmRunner(): LlmRunner {
+export function createTeamLlmRunner(onUnauthorized?: () => void): LlmRunner {
   const { selectedModel } = useTeamReviewModels()
 
   async function follow(diff: DiffsPayload, options: LlmRestoreOptions, method: 'GET' | 'POST'): Promise<LlmAnalyzeRun | undefined> {
@@ -82,11 +89,11 @@ export function createTeamLlmRunner(): LlmRunner {
     const query = new URLSearchParams({ head: head.sha, model, locale })
     const url = `/api/ai/analysis/${path}?${query}`
     const signal = options.signal ?? new AbortController().signal
-    let job = await requestJob(url, method, signal, method === 'GET')
+    let job = await requestJob({ url, method, signal, onUnauthorized, allowIdle: method === 'GET' })
     while (job?.state === 'running') {
       options.onPending?.()
       await waitForPoll(signal)
-      job = await requestJob(url, 'GET', signal)
+      job = await requestJob({ url, method: 'GET', signal, onUnauthorized })
     }
     if (!job)
       return

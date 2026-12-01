@@ -103,6 +103,19 @@ export async function loadCliProxyApiKey(directory) {
   return key
 }
 
+export async function loadLanGatewayKey(directory) {
+  let key
+  try {
+    key = (await readFile(join(directory, 'lan-gateway-secret'), 'utf8')).trim()
+  }
+  catch {
+    throw new ServiceError('Cannot read the LAN gateway credential')
+  }
+  if (!lanGatewayKeyBytes(key))
+    throw new ServiceError('LAN gateway credential must be 64 lowercase hex characters')
+  return key
+}
+
 function githubClient(credentials, httpFetch, now) {
   const installationTokens = new Map()
   const refreshTokens = new Map()
@@ -544,7 +557,27 @@ function createAnalysisGithubRequest(github, token, target, signal) {
   }
 }
 
-export function createTeamServer(credentials, { httpFetch = fetch, now = Date.now, aiRuntime, modelCatalog } = {}) {
+function lanGatewayKeyBytes(value) {
+  if (typeof value === 'string' && value.length === 64 && /^[0-9a-f]{64}$/.test(value))
+    return Buffer.from(value, 'hex')
+}
+
+function isTrustedLanProxy(request, gatewayKey) {
+  const address = request.socket.remoteAddress
+  const access = request.headersDistinct['x-pulls-review-access']
+  if ((address !== '127.0.0.1' && address !== '::1') || access?.length !== 1)
+    return false
+  const supplied = lanGatewayKeyBytes(access[0])
+  return supplied !== undefined && timingSafeEqual(supplied, gatewayKey)
+}
+
+export function createTeamServer(credentials, { httpFetch = fetch, now = Date.now, aiRuntime, modelCatalog, accessMode = 'oauth', lanGatewayKey } = {}) {
+  if (accessMode !== 'oauth' && accessMode !== 'lan')
+    throw new ServiceError('PULLS_REVIEW_ACCESS must be oauth or lan')
+  const gatewayKey = accessMode === 'lan' ? lanGatewayKeyBytes(lanGatewayKey) : undefined
+  if (accessMode === 'lan' && !gatewayKey)
+    throw new ServiceError('LAN gateway credential must be 64 lowercase hex characters')
+  const lanSession = gatewayKey ? { accessMode, repositories: [...REPOSITORIES.keys()] } : undefined
   const github = githubClient(credentials, httpFetch, now)
   const flows = new Map()
   const sessions = new Map()
@@ -863,6 +896,14 @@ export function createTeamServer(credentials, { httpFetch = fetch, now = Date.no
         sendJSON(response, 400, { message: 'Invalid request target' })
         return
       }
+      if (lanSession && (url.pathname === '/auth' || url.pathname.startsWith('/auth/'))) {
+        sendJSON(response, 404, { message: 'Not found' })
+        return
+      }
+      if (lanSession && url.pathname.startsWith('/api/') && !isTrustedLanProxy(request, gatewayKey)) {
+        sendJSON(response, 401, { accessMode, message: 'Local network access required' })
+        return
+      }
       if (url.pathname === '/auth/logout' && request.method === 'POST') {
         logOut(request, response)
         return
@@ -891,12 +932,19 @@ export function createTeamServer(credentials, { httpFetch = fetch, now = Date.no
         sendJSON(response, 404, { message: 'Not found' })
         return
       }
-      const session = await getSession(request)
+      const session = lanSession ?? await getSession(request)
       if (!session) {
         sendJSON(response, 401, { message: 'Sign in with GitHub' })
         return
       }
       if (identity) {
+        if (lanSession) {
+          if (url.pathname === '/api/session')
+            sendJSON(response, 200, lanSession)
+          else
+            sendJSON(response, 404, { message: 'GitHub user identity unavailable' })
+          return
+        }
         const data = url.pathname === '/api/session' ? { ...session.user, repositories: session.repositories } : session.user
         sendJSON(response, 200, data)
         return
@@ -958,8 +1006,15 @@ async function main() {
     throw new ServiceError('Usage: node server.mjs [--check-app]')
 
   const cliproxyApiKey = await loadCliProxyApiKey(credentialsDirectory)
+  const accessMode = process.env.PULLS_REVIEW_ACCESS
+  const lanGatewayKey = accessMode === 'lan' ? await loadLanGatewayKey(credentialsDirectory) : undefined
   const aiRuntime = await import('./native-ai-runtime.mjs')
-  const server = createTeamServer(credentials, { aiRuntime, modelCatalog: createModelCatalog({ cliproxyApiKey }) })
+  const server = createTeamServer(credentials, {
+    aiRuntime,
+    modelCatalog: createModelCatalog({ cliproxyApiKey }),
+    accessMode,
+    lanGatewayKey,
+  })
   server.listen(18783, '127.0.0.1', () => process.stdout.write('pulls.review team API listening on 127.0.0.1:18783\n'))
 }
 

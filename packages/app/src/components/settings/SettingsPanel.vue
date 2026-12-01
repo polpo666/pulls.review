@@ -5,8 +5,9 @@ import type { StoredGithubTokenMeta } from '../../composables/useGithubTokenMeta
 import type { SettingsTab } from '../../state/settingsModal'
 import { resolveModel } from '@pulls.review/core/analyze'
 import { TabsContent, TabsIndicator, TabsList, TabsRoot, TabsTrigger } from 'reka-ui'
-import { computed, defineAsyncComponent } from 'vue'
+import { computed, defineAsyncComponent, inject } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { teamAccessModeKey } from '../../team/session'
 import AutoFetchFullFileSettingsSection from './AutoFetchFullFileSettingsSection.vue'
 import AutoRefreshSettingsSection from './AutoRefreshSettingsSection.vue'
 import GithubTokenSettings from './GithubTokenSettings.vue'
@@ -36,6 +37,7 @@ const tab = defineModel<SettingsTab>('tab', { default: 'appearance' })
 
 const { t, locale } = useI18n()
 const isTeam = import.meta.env.PR_TEAM
+const accessMode = isTeam ? inject(teamAccessModeKey, undefined) : undefined
 const isChinese = computed(() => locale.value.startsWith('zh'))
 const TeamModelSettings = import.meta.env.PR_TEAM
   ? defineAsyncComponent(() => import('../../team/TeamModelSettings.vue'))
@@ -88,7 +90,16 @@ const tabs = computed(() => [
     </TabsContent>
 
     <TabsContent value="github" class="flex flex-col gap-4 p4 outline-none data-[state=inactive]:hidden">
-      <div v-if="isTeam">
+      <div v-if="isTeam && accessMode === 'lan'">
+        <h3 class="m-0 flex items-center gap-1 text-sm color-base font-medium">
+          <span class="i-carbon-logo-github text-lg" aria-hidden="true" />
+          {{ isChinese ? '团队内网访问' : 'Team network access' }}
+        </h3>
+        <p class="mb-0 mt-1 text-sm color-faint">
+          {{ isChinese ? '连接团队内网后，可以只读访问已接入的仓库。' : 'The team network provides read-only access to configured repositories.' }}
+        </p>
+      </div>
+      <div v-else-if="isTeam">
         <h3 class="m-0 flex items-center gap-1 text-sm color-base font-medium">
           <span class="i-carbon-logo-github text-lg" aria-hidden="true" />
           {{ isChinese ? '团队 GitHub 登录' : 'Team GitHub sign-in' }}

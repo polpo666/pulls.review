@@ -7,9 +7,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { DEFAULT_REVIEW_MODEL } from './ai-models.mjs'
-import { createTeamServer, loadCliProxyApiKey, verifyApp } from './server.mjs'
+import { createTeamServer, loadCliProxyApiKey, loadLanGatewayKey, verifyApp } from './server.mjs'
 
 const origin = 'https://review.example.com'
+const fixtureGatewayKey = 'a1'.repeat(32)
 const apiPrefix = '/api/github'
 const repo = '/repos/example-team/product-platform'
 const intl = '/repos/example-team/product-international'
@@ -35,7 +36,7 @@ const credentials = {
   sessionSecret: Buffer.alloc(32, 1),
 }
 
-async function fixture(t, { aiRuntime, modelCatalog } = {}) {
+async function fixture(t, { aiRuntime, modelCatalog, accessMode, lanGatewayKey, peerAddress } = {}) {
   let now = 1_800_000_000_000
   const authorized = new Set(repos.keys())
   let oauthVerifier
@@ -45,6 +46,8 @@ async function fixture(t, { aiRuntime, modelCatalog } = {}) {
   const upstream = []
   const response = (value, status = 200) => new Response(JSON.stringify(value), { status })
   const server = createTeamServer(credentials, {
+    accessMode,
+    lanGatewayKey,
     now: () => now,
     aiRuntime,
     modelCatalog,
@@ -127,6 +130,11 @@ async function fixture(t, { aiRuntime, modelCatalog } = {}) {
       return response({ number: 1234 })
     },
   })
+  if (peerAddress) {
+    server.prependListener('request', incoming => {
+      Object.defineProperty(incoming.socket, 'remoteAddress', { value: peerAddress })
+    })
+  }
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
   t.after(async () => {
@@ -201,7 +209,9 @@ async function fixture(t, { aiRuntime, modelCatalog } = {}) {
 }
 
 test('requires a team session and exposes no anonymous upstream path', async t => {
-  const { call, upstream } = await fixture(t)
+  const { call, upstream } = await fixture(t, { lanGatewayKey: fixtureGatewayKey })
+  assert.equal((await call('/api/session', { headers: { 'X-Pulls-Review-Access': 'lan' } })).status, 401)
+  assert.equal((await call('/api/session', { headers: { 'X-Pulls-Review-Access': fixtureGatewayKey } })).status, 401)
   for (const path of ['/api/session', apiPrefix + '/user', apiPrefix + pr]) {
     const result = await call(path, { headers: { Authorization: 'Bearer browser-supplied-token' } })
     assert.equal(result.status, 401)
@@ -210,6 +220,70 @@ test('requires a team session and exposes no anonymous upstream path', async t =
   assert.equal((await call(apiPrefix + pr, { method: 'POST' })).status, 405)
   assert.equal((await call('/unrelated')).status, 404)
   assert.equal(upstream.length, 0)
+})
+
+test('LAN access requires one valid local gateway credential and uses the read-only repository allowlist', async t => {
+  const headers = { 'X-Pulls-Review-Access': fixtureGatewayKey }
+  const runNativeAnalysis = async () => ({ result: { overallSummary: 'Fixture grouping' }, transcript: [] })
+  const site = await fixture(t, {
+    accessMode: 'lan', lanGatewayKey: fixtureGatewayKey,
+    aiRuntime: mockRuntime(runNativeAnalysis), modelCatalog: mockCatalog([DEFAULT_REVIEW_MODEL]),
+  })
+  assert.equal((await site.call('/api/session')).status, 401)
+  assert.equal((await site.call('/api/session', { headers: { 'X-Forwarded-For': '127.0.0.1' } })).status, 401)
+  for (const access of ['lan', 'b'.repeat(64), fixtureGatewayKey.toUpperCase(), [fixtureGatewayKey, fixtureGatewayKey]]) {
+    const denied = await site.call('/api/session', { headers: { 'X-Pulls-Review-Access': access } })
+    assert.equal(denied.status, 401)
+    assert.equal(JSON.parse(denied.body).accessMode, 'lan')
+    assert.ok(!denied.body.includes(fixtureGatewayKey))
+  }
+  assert.equal((await site.call(apiPrefix + pr)).status, 401)
+  const session = await site.call('/api/session', { headers })
+  assert.equal(session.status, 200)
+  assert.deepEqual(JSON.parse(session.body), { accessMode: 'lan', repositories: repositoryNames })
+  assert.equal(session.headers['set-cookie'], undefined)
+  assert.equal((await site.call(apiPrefix + '/user', { headers })).status, 404)
+  for (const path of ['/auth/login', '/auth/callback', '/auth/signed-out']) {
+    const disabled = await site.call(path, { headers })
+    assert.equal(disabled.status, 404)
+    assert.equal(disabled.headers['set-cookie'], undefined)
+  }
+  assert.equal((await site.call('/auth/logout', { method: 'POST', headers: { ...headers, Origin: origin } })).status, 404)
+
+  assert.equal((await site.call(apiPrefix + pr, { headers })).status, 200)
+  assert.equal((await site.call(apiPrefix + pr.replace(repo, '/repos/example/other'), { headers })).status, 404)
+  assert.equal((await site.call(apiPrefix + pr + '/reviews', { method: 'POST', headers })).status, 405)
+  assert.equal((await site.call(analysis, { method: 'POST', headers })).status, 403)
+  assert.equal((await site.call(analysis, { method: 'POST', headers: { ...headers, Origin: origin } })).status, 202)
+  assert.equal((await pollAnalysis(site, analysis, headers)).status, 200)
+  assert.ok(site.upstream.some(({ options }) => options.headers.Authorization?.startsWith('Bearer ghs_')))
+  assert.ok(site.upstream.every(({ address }) => new URL(address).origin === 'https://api.github.com'))
+})
+
+test('LAN access rejects a non-local socket even with a gateway credential and a forwarded loopback address', async t => {
+  const { call, upstream } = await fixture(t, { accessMode: 'lan', lanGatewayKey: fixtureGatewayKey, peerAddress: '192.0.2.10' })
+  const headers = { 'X-Pulls-Review-Access': fixtureGatewayKey, 'X-Forwarded-For': '127.0.0.1' }
+  assert.equal((await call('/api/session', { headers })).status, 401)
+  assert.equal((await call(apiPrefix + pr, { headers })).status, 401)
+  assert.deepEqual(upstream, [])
+})
+
+test('rejects an unknown access mode at startup', () => {
+  assert.throws(() => createTeamServer(credentials, { accessMode: 'public' }), /PULLS_REVIEW_ACCESS must be oauth or lan/)
+})
+
+test('requires a valid gateway credential to start in LAN mode', async t => {
+  for (const lanGatewayKey of [undefined, 'lan', fixtureGatewayKey.toUpperCase()]) {
+    assert.throws(() => createTeamServer(credentials, { accessMode: 'lan', lanGatewayKey }), /must be 64 lowercase hex characters/)
+  }
+  const directory = await mkdtemp(join(tmpdir(), 'pulls-review-lan-credentials-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  await assert.rejects(loadLanGatewayKey(directory), /Cannot read the LAN gateway credential/)
+  const credential = join(directory, 'lan-gateway-secret')
+  await writeFile(credential, fixtureGatewayKey.toUpperCase() + '\n', { mode: 0o600 })
+  await assert.rejects(loadLanGatewayKey(directory), /must be 64 lowercase hex characters/)
+  await writeFile(credential, fixtureGatewayKey + '\n', { mode: 0o600 })
+  assert.equal(await loadLanGatewayKey(directory), fixtureGatewayKey)
 })
 
 test('verifies session identity and reads the PR with the scoped App token', async t => {

@@ -1,9 +1,10 @@
 import { defaultLlmSettings } from '@pulls.review/core/analyze'
 import { mount } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { nextTick } from 'vue'
+import { nextTick, ref } from 'vue'
 import { i18n } from '../../i18n'
 import { settingsModalOpen, settingsModalTab } from '../../state/settingsModal'
+import { teamAccessModeKey } from '../../team/session'
 import NavControls from '../NavControls.vue'
 import SettingsPanel from './SettingsPanel.vue'
 
@@ -71,6 +72,25 @@ describe('workspace settings', () => {
     finally {
       github.unmount()
       ai.unmount()
+    }
+  })
+
+  it('shows read-only team network access without sign-out or credential controls', async () => {
+    vi.stubEnv('PR_TEAM', 'true')
+    settingsModalTab.value = 'github'
+    const wrapper = mount(NavControls, {
+      global: { plugins: [i18n], provide: { [teamAccessModeKey]: ref('lan') }, stubs: { Teleport: true } },
+    })
+    try {
+      expect(wrapper.find('form[action="/auth/logout"]').exists()).toBe(false)
+      await wrapper.get('button[aria-label="Settings"]').trigger('click')
+      expect(wrapper.text()).toContain('Team network access')
+      expect(wrapper.text()).toContain('read-only access')
+      expect(wrapper.text()).not.toContain('Team GitHub sign-in')
+      expect(wrapper.find('input[type="password"]').exists()).toBe(false)
+    }
+    finally {
+      wrapper.unmount()
     }
   })
 })

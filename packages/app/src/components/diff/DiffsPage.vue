@@ -17,6 +17,7 @@ import { CHAT_PANEL_DOCK_MIN_WIDTH } from '../../state/chat-panel'
 import { GROUP_SIDEBAR_MAX_RATIO, GROUP_SIDEBAR_MIN_WIDTH, groupSidebarWidth, isWide, showGroupSidebar } from '../../state/group-nav'
 import { scrollBehavior } from '../../state/smooth-scroll'
 import { chatDraftKey } from '../chat/chat-quotes'
+import { analysisMarkdownProps } from '../markdown/analysis-markdown'
 import GithubTokenRecovery from '../settings/GithubTokenRecovery.vue'
 import { diffVirtualizerKey } from './diff-virtualizer'
 import DiffGroup from './DiffGroup.vue'
@@ -33,7 +34,7 @@ const props = defineProps<{
 }>()
 
 // Compile-time: with LLM support off `store.llm` is never set, so the widget is dead code.
-const ChatWidget = import.meta.env.PR_LLM
+const ChatWidget = import.meta.env.PR_LLM && !import.meta.env.PR_TEAM
   ? defineAsyncComponent(() => import('../chat/ChatWidget.vue'))
   : undefined
 
@@ -329,7 +330,7 @@ function refreshFromBanner() {
             <ReviewSummaries v-if="store?.reviews" :summaries="store.reviews.summaries" />
 
             <Suspense v-if="grouped?.overallSummary">
-              <Markdown :value="grouped?.overallSummary" class="border-b border-base px-4 pb-2 text-sm op-fade" />
+              <Markdown :value="grouped?.overallSummary" v-bind="analysisMarkdownProps" class="border-b border-base px-4 pb-2 text-sm op-fade" />
             </Suspense>
 
             <DiffGroup
@@ -351,7 +352,7 @@ function refreshFromBanner() {
 
           <!-- Last in the row so it docks at the right edge; when it floats instead it's out of the flow. -->
           <ChatWidget
-            v-if="ChatWidget && store?.llm && store.aiResult"
+            v-if="ChatWidget && store?.llm?.chat && store.aiResult"
             v-model:open="chatDraft.open"
             v-model:quotes="chatDraft.quotes"
             :store="store"

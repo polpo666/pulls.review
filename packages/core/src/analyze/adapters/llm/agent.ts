@@ -29,6 +29,8 @@ function readPaths(args: unknown): string[] {
 export interface LlmAnalyzeOptions extends AnalyzeOptions {
   /** Called with the full transcript so far whenever a message starts, streams, or ends. */
   onTranscript?: (messages: AgentMessage[]) => void
+  /** Optional request transport when analysis runs on a server. */
+  fetch?: typeof fetch
 }
 
 export async function runAgent(diff: DiffsPayload, resolved: ResolvedModel, locale: Locale, options?: LlmAnalyzeOptions): Promise<{ analysis: Analysis, transcript: AgentMessage[] }> {
@@ -94,7 +96,7 @@ export async function runAgent(diff: DiffsPayload, resolved: ResolvedModel, loca
     }
   }
 
-  const newMessages = await runAgentLoop([prompt], context, config, emit, options?.signal, createStreamFn(resolved))
+  const newMessages = await runAgentLoop([prompt], context, config, emit, options?.signal, createStreamFn(resolved, options?.fetch))
   const transcript = [...context.messages, ...newMessages]
 
   const last = newMessages.findLast((message): message is AssistantMessage => message.role === 'assistant')

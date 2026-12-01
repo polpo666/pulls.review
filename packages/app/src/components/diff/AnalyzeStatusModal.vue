@@ -68,10 +68,10 @@ function rerun() {
     </div>
 
     <template #footer>
-      <ActionButton v-if="llm.isAnalyzing" size="sm" icon="i-ph:stop-duotone" @click="llm.abort()">
+      <ActionButton v-if="llm.isAnalyzing && llm.canAbort !== false" size="sm" icon="i-ph:stop-duotone" @click="llm.abort()">
         {{ $t('common.abort') }}
       </ActionButton>
-      <ActionButton v-else size="sm" variant="primary" icon="i-ph:arrow-clockwise-duotone" @click="rerun">
+      <ActionButton v-else-if="!llm.isAnalyzing" size="sm" variant="primary" icon="i-ph:arrow-clockwise-duotone" @click="rerun">
         {{ $t('common.rerun') }}
       </ActionButton>
     </template>

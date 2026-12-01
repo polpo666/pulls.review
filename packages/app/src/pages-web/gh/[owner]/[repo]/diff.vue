@@ -31,11 +31,11 @@ function sourceFor(sourceRef: RoutableRef) {
 // `?from=<login>` deep-links a shared analysis (see plans/07); read once, never rewritten.
 const from = typeof route.query.from === 'string' ? route.query.from : undefined
 
-const parent = createDiffsStore(sourceFor(ref), { cache, llm, from })
+const parent = createDiffsStore(sourceFor(ref), { cache, llm: !import.meta.env.PR_TEAM || ref.kind === 'github-pr' ? llm : undefined, from })
 const { store, commitNav, selected } = useCommitView(
   parent,
   sha => sourceFor({ kind: 'github-commit', owner: ref.owner, repo: ref.repo, sha }),
-  { cache, llm },
+  { cache, llm: import.meta.env.PR_TEAM ? undefined : llm },
 )
 
 // Matches the header's title and label; before the diff loads, the repo still

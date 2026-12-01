@@ -5,6 +5,7 @@ import ActionButton from '@antfu/design/components/Action/ActionButton.vue'
 import { Markdown } from '@comark/vue'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { analysisMarkdownProps } from '../markdown/analysis-markdown'
 
 const props = defineProps<{
   message: AgentMessage
@@ -58,7 +59,7 @@ function toolCallLabel(call: ToolCall) {
   <div v-else-if="message.role === 'assistant'" class="max-w-full flex flex-col items-start gap-1.5">
     <template v-for="(part, index) in message.content" :key="index">
       <Suspense v-if="part.type === 'text' && part.text.trim()">
-        <Markdown :value="part.text" :streaming="message.stopReason === 'pending'" class="chat-markdown min-w-0 self-stretch" />
+        <Markdown :value="part.text" v-bind="analysisMarkdownProps" :streaming="message.stopReason === 'pending'" class="chat-markdown min-w-0 self-stretch" />
       </Suspense>
       <div v-else-if="part.type === 'toolCall'" class="flex items-center gap-1.5 text-xs op-mute">
         <span class="i-ph:wrench-duotone" aria-hidden="true" />

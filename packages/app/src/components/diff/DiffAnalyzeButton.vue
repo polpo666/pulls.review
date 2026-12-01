@@ -12,6 +12,7 @@ const props = defineProps<{
 }>()
 
 const { t } = useI18n()
+const isTeam = import.meta.env.PR_TEAM
 
 // Only rendered when `store.llm` is set - `DiffsHeader` gates on it.
 const llm = computed(() => props.store.llm!)
@@ -57,11 +58,11 @@ function onClick() {
     v-if="!llm.isSetup"
     class="shrink-0 text-xs shadow"
     size="sm"
-    icon="i-ph:key-duotone"
+    :icon="isTeam ? 'i-ph:gear-duotone' : 'i-ph:key-duotone'"
     variant="primary"
     @click="openSettings('ai')"
   >
-    {{ $t('analyze.setupKeys') }}
+    {{ $t(isTeam ? 'settings.llm.model' : 'analyze.setupKeys') }}
   </ActionButton>
   <ActionButton
     v-else-if="!hasAiResult || hasStatus || store.analyzeMode !== 'rule-based'"

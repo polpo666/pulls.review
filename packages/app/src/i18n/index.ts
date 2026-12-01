@@ -55,6 +55,7 @@ export async function loadLocale(locale: Locale): Promise<void> {
     document.documentElement.lang = locale
 }
 
-watch(() => settings.value.locale, locale => void loadLocale(locale), { immediate: true })
+export const initialLocale = loadLocale(settings.value.locale)
+watch(() => settings.value.locale, locale => void loadLocale(locale))
 
 export const t = i18n.global.t

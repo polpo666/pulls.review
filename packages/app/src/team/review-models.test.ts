@@ -12,13 +12,12 @@ it('persists only advertised preferences and keeps them through catalogue outage
     .mockResolvedValueOnce(Response.json({}, { status: 401 }))
     .mockResolvedValueOnce(Response.json({ ...catalog, models: [{ id: catalog.defaultModel }] }))
   vi.stubGlobal('fetch', fetch)
-  const { load, state, selectedModel, requestedModel, options } = useTeamReviewModels()
+  const { load, state, selectedModel, options } = useTeamReviewModels()
   const storageKey = 'diffs:team-review-model'
 
   await load(true)
   expect(options.value.map(({ id }) => id)).toEqual([catalog.defaultModel, 'other-local-model'])
   expect(selectedModel.value).toBe(catalog.defaultModel)
-  expect(requestedModel.value).toBeUndefined()
 
   selectedModel.value = 'unadvertised'
   await nextTick()
@@ -27,12 +26,11 @@ it('persists only advertised preferences and keeps them through catalogue outage
 
   selectedModel.value = 'other-local-model'
   await nextTick()
-  expect(requestedModel.value).toBe('other-local-model')
+  expect(selectedModel.value).toBe('other-local-model')
   expect(localStorage.getItem(storageKey)).toBe('other-local-model')
 
   await load(true)
   expect(state.value.kind).toBe('unavailable')
-  expect(requestedModel.value).toBeUndefined()
   expect(localStorage.getItem(storageKey)).toBe('other-local-model')
   await load(true)
   expect(state.value.kind).toBe('signed-out')
@@ -41,7 +39,6 @@ it('persists only advertised preferences and keeps them through catalogue outage
   await load(true)
   await nextTick()
   expect(selectedModel.value).toBe(catalog.defaultModel)
-  expect(requestedModel.value).toBeUndefined()
   expect(localStorage.getItem(storageKey)).toBeNull()
 })
 
@@ -56,7 +53,7 @@ it('offers CLIProxy during a local outage without selecting it automatically', a
     .mockResolvedValueOnce(Response.json(partial))
     .mockResolvedValueOnce(Response.json(full))
   vi.stubGlobal('fetch', fetch)
-  const { load, state, selectedModel, requestedModel, options } = useTeamReviewModels()
+  const { load, state, selectedModel, options } = useTeamReviewModels()
 
   await load(true)
   expect(selectedModel.value).toBe(defaultModel)
@@ -67,19 +64,17 @@ it('offers CLIProxy during a local outage without selecting it automatically', a
   await load(true)
   expect(state.value.kind).toBe('ready')
   expect(selectedModel.value).toBe('')
-  expect(requestedModel.value).toBeUndefined()
   expect(localStorage.getItem('diffs:team-review-model')).toBe(local.id)
   expect(options.value).toEqual([{ id: proxy.id, name: 'shared-model · CLIProxy' }])
 
   selectedModel.value = proxy.id
   await nextTick()
-  expect(requestedModel.value).toBe(proxy.id)
+  expect(selectedModel.value).toBe(proxy.id)
   expect(localStorage.getItem('diffs:team-review-model')).toBe(proxy.id)
 
   await load(true)
-  expect(requestedModel.value).toBe(proxy.id)
+  expect(selectedModel.value).toBe(proxy.id)
   selectedModel.value = defaultModel
   await nextTick()
-  expect(requestedModel.value).toBeUndefined()
   expect(localStorage.getItem('diffs:team-review-model')).toBeNull()
 })

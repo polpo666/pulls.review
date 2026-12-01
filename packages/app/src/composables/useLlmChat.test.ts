@@ -1,7 +1,7 @@
 import type { AgentMessage } from '@earendil-works/pi-agent-core'
 import type { LlmSession } from '@pulls.review/core/cache'
 import type { DiffsPayload } from '@pulls.review/core/types'
-import type { LlmChatInput, LlmRunner } from '../analyze/llm-runner'
+import type { LlmChatInput, LlmChatRunner } from '../analyze/llm-runner'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ref, shallowRef } from 'vue'
@@ -12,7 +12,7 @@ let reply: AgentMessage
 let chatImpl: (input: LlmChatInput) => Promise<AgentMessage[]>
 
 const runnerChat = vi.fn((input: LlmChatInput) => chatImpl(input))
-const runner: LlmRunner = { isSetup: () => true, analyze: vi.fn(), chat: runnerChat }
+const runner: LlmChatRunner = { isSetup: () => true, analyze: vi.fn(), chat: runnerChat }
 
 async function replyTo({ session, text, onMessages }: LlmChatInput) {
   const next = text === undefined ? [...session.messages, reply] : [...session.messages, { role: 'user' as const, content: text, timestamp: 0 }, reply]

@@ -56,7 +56,6 @@ const selectedModel = computed({
   },
 })
 
-const validatingPreference = computed(() => state.value.kind === 'loading' && !!preferredModel.value)
 const options = computed(() => state.value.kind === 'ready'
   ? [...new Map(state.value.catalog.models.map(({ id, source }) => [id, { id, name: reviewModelLabel(id, source) }])).values()]
   : [])
@@ -74,7 +73,7 @@ let pending: Promise<void> | undefined
 async function fetchCatalog() {
   state.value = { kind: 'loading' }
   try {
-    const response = await fetch('/api/local-review/models', { cache: 'no-store', redirect: 'error' })
+    const response = await fetch('/api/ai/models', { cache: 'no-store', credentials: 'same-origin', redirect: 'error' })
     if (response.status === 401) {
       state.value = { kind: 'signed-out' }
       return
@@ -107,5 +106,5 @@ function load(force = false) {
 }
 
 export function useTeamReviewModels() {
-  return { state, selectedModel, requestedModel, validatingPreference, options, load }
+  return { state, selectedModel, options, load }
 }

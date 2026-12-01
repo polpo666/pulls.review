@@ -1,7 +1,7 @@
 import type { CacheRepositories, LlmSession, PrCacheEntry } from '@pulls.review/core/cache'
 import type { DiffSource, DiffsPayload, FileChange, GroupedResult, GroupSource, ReviewData } from '@pulls.review/core/types'
 import type { LlmRunner } from '../analyze/llm-runner'
-import type { DiffsStore, DiffsStoreLlm } from './types'
+import type { DiffsStore } from './types'
 import { computed, getCurrentScope, onScopeDispose, reactive, ref, shallowRef, watch } from 'vue'
 import { resolveAdapter, ruleBasedAdapter } from '../analyze'
 import { resolveGroups } from '../components/diff/group-utils'
@@ -39,7 +39,7 @@ export function createDiffsStore(source: DiffSource, opts: DiffsStoreOptions): D
   const reviewed = ref(new Set<string>())
   const changedSinceReviewed = ref(new Set<string>())
   const llmSession = shallowRef<LlmSession>()
-  const llm = shallowRef<DiffsStoreLlm>()
+  const llm = shallowRef<ReturnType<typeof import('./llm-store')['createLlmStore']>>()
 
   if (getCurrentScope())
     onScopeDispose(() => llm.value?.abort())
@@ -84,6 +84,15 @@ export function createDiffsStore(source: DiffSource, opts: DiffsStoreOptions): D
         })
       })
     : undefined
+
+  if (runner?.restore) {
+    watch([diff, runner.restore.selection, llm], ([loaded, selection, store]) => {
+      if (!store)
+        return
+      analyzedBy.value = { ...analyzedBy.value, llm: undefined }
+      void store.restore(!!loaded?.head && !!selection)
+    })
+  }
 
   async function loadReviewed() {
     if (!diff.value)
@@ -171,11 +180,13 @@ export function createDiffsStore(source: DiffSource, opts: DiffsStoreOptions): D
    * refresh never throws away a paid analysis.
    */
   async function install(key: string, entry: Pick<PrCacheEntry, 'diff' | 'analyzedBy' | 'llmSession' | 'changedSinceReviewed'>) {
-    diff.value = entry.diff
+    const rules = await ruleBasedAdapter.analyze(entry.diff)
     cacheKey.value = key
     changedSinceReviewed.value = new Set(entry.changedSinceReviewed)
-    analyzedBy.value = { ...entry.analyzedBy, 'rule-based': await ruleBasedAdapter.analyze(entry.diff) }
+    // Team jobs are cached by completed head/model/locale on the server.
+    analyzedBy.value = runner?.restore ? { 'rule-based': rules } : { ...entry.analyzedBy, 'rule-based': rules }
     llmSession.value = entry.llmSession as LlmSession | undefined
+    diff.value = entry.diff
     await loadReviewed()
   }
 

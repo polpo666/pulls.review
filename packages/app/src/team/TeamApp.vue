@@ -8,6 +8,7 @@ import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
 import App from '../App.vue'
 import { isTeamRepository } from './repository'
+import { useTeamReviewModels } from './review-models'
 import { authorizedTeamRepositories, teamLoginUrl, teamRepositoriesKey } from './session'
 
 type TeamStatus
@@ -15,6 +16,7 @@ type TeamStatus
     | { kind: 'signed-in', repositories: TeamRepository[] }
 
 const { locale } = useI18n()
+const { load: loadModels } = useTeamReviewModels()
 const route = useRoute()
 const isChinese = computed(() => locale.value.startsWith('zh'))
 const status = shallowRef<TeamStatus>({ kind: 'loading' })
@@ -32,12 +34,16 @@ async function checkSession() {
   checking = true
   try {
     const response = await fetch('/api/session', { cache: 'no-store', redirect: 'error' })
-    if (response.ok)
+    if (response.ok) {
       status.value = { kind: 'signed-in', repositories: authorizedTeamRepositories(await response.json()) }
-    else if (response.status === 401 || response.status === 403)
+      void loadModels()
+    }
+    else if (response.status === 401 || response.status === 403) {
       status.value = { kind: 'signed-out' }
-    else
+    }
+    else {
       status.value = { kind: 'error' }
+    }
   }
   catch {
     status.value = { kind: 'error' }

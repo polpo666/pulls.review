@@ -16,7 +16,7 @@ const props = defineProps<{
   docked?: boolean
 }>()
 
-const chat = computed(() => props.store.llm!.chat)
+const chat = computed(() => props.store.llm!.chat!)
 const open = defineModel<boolean>('open', { default: false })
 /** Diff lines to send along with the next message (see `chat-quotes.ts`). */
 const quotes = defineModel<ChatQuote[]>('quotes', { default: () => [] })

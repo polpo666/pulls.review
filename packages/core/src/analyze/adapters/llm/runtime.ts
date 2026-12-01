@@ -9,7 +9,7 @@ import { openAICompletionsApi } from '@earendil-works/pi-ai/api/openai-completio
  * x-stainless-* telemetry is rejected by the Vercel AI Gateway and most OpenAI-compatible
  * servers, and the gateway also rejects Anthropic's direct-browser-access opt-in.
  */
-export function createCorsSafeFetch(provider: string): typeof fetch {
+export function createCorsSafeFetch(provider: string, fetcher: typeof fetch = fetch): typeof fetch {
   const stripBrowserAccess = provider === 'vercel-ai-gateway'
   return (input, init) => {
     const headers = new Headers(init?.headers)
@@ -17,11 +17,11 @@ export function createCorsSafeFetch(provider: string): typeof fetch {
       if (name.startsWith('x-stainless-') || (stripBrowserAccess && name === 'anthropic-dangerous-direct-browser-access'))
         headers.delete(name)
     }
-    return fetch(input, { ...init, headers })
+    return fetcher(input, { ...init, headers })
   }
 }
 
-export function createStreamFn(resolved: ResolvedModel): StreamFn {
+export function createStreamFn(resolved: ResolvedModel, fetcher?: typeof fetch): StreamFn {
   const models = createModels()
   models.setProvider(createProvider({
     id: resolved.model.provider,
@@ -32,6 +32,6 @@ export function createStreamFn(resolved: ResolvedModel): StreamFn {
       'openai-completions': openAICompletionsApi(),
     },
   }))
-  const corsSafeFetch = createCorsSafeFetch(resolved.model.provider)
+  const corsSafeFetch = createCorsSafeFetch(resolved.model.provider, fetcher)
   return (model, context, options) => models.streamSimple(model, context, { ...options, fetch: corsSafeFetch })
 }

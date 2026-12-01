@@ -1,7 +1,7 @@
 import type { AgentMessage } from '@earendil-works/pi-agent-core'
 import type { AgentStreamEvent } from '@pulls.review/core/local-rpc'
 import type { AgentSessionRef, DiffsPayload, GroupedResult } from '@pulls.review/core/types'
-import type { LlmRunner } from '../analyze/llm-runner'
+import type { LlmChatRunner } from '../analyze/llm-runner'
 import type { LocalAgents } from '../analyze/local-agents'
 import type { LocalRpc } from './connection'
 import { diagnostics } from '@pulls.review/core/diagnostics'
@@ -37,7 +37,7 @@ export function createLocalAgents(rpc: LocalRpc): LocalAgents {
  * Runs analysis and chat on the `pulls.review` server through the agent CLI chosen in
  * Settings; any other provider runs in the browser as on the site.
  */
-export function createAgentLlmRunner(rpc: LocalRpc, browser: LlmRunner): LlmRunner {
+export function createAgentLlmRunner(rpc: LocalRpc, browser: LlmChatRunner): LlmChatRunner {
   const chosen = () => {
     const { provider, agent, agentModel } = settings.value.llm
     return provider === 'local-agent' && agent ? { agent, model: agentModel || undefined } : undefined

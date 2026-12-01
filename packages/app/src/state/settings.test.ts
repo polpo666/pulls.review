@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // The singleton reads localStorage at import time, so each test re-imports a
 // fresh module after seeding storage.
@@ -58,5 +58,27 @@ describe('settings provider migration', () => {
     }))
     const settings = await loadSettings()
     expect(settings.value.llm.provider).toBe('anthropic')
+  })
+})
+
+describe('team language', () => {
+  beforeEach(() => {
+    localStorage.clear()
+    vi.stubEnv('PR_TEAM', 'true')
+  })
+
+  afterEach(() => vi.unstubAllEnvs())
+
+  it('defaults to Simplified Chinese without seeding browser storage', async () => {
+    const settings = await loadSettings()
+    expect(settings.value.locale).toBe('zh-CN')
+    expect(localStorage.getItem('diffs:team-locale')).toBeNull()
+  })
+
+  it('uses Simplified Chinese when a previous build stored English', async () => {
+    localStorage.setItem('diffs:team-locale', 'en')
+    const settings = await loadSettings()
+    expect(settings.value.locale).toBe('zh-CN')
+    expect(localStorage.getItem('diffs:team-locale')).toBe('en')
   })
 })

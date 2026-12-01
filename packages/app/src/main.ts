@@ -1,7 +1,7 @@
 import { createApp } from 'vue'
 import { installAppContext } from './app-context'
 import App from './App.vue'
-import { i18n } from './i18n'
+import { i18n, initialLocale } from './i18n'
 import { router } from './router'
 import './styles'
 
@@ -15,7 +15,7 @@ async function start() {
   if (import.meta.env.PR_LOCAL)
     await import('./local/install').then(({ installLocal }) => installLocal(app, router))
   else if (import.meta.env.PR_TEAM)
-    await import('./team/install').then(({ installTeam }) => installTeam(app))
+    await Promise.all([initialLocale, import('./team/install').then(({ installTeam }) => installTeam(app))])
   else
     installAppContext(app)
   app.use(router).mount('#app')

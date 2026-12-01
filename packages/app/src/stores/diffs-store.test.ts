@@ -173,7 +173,7 @@ describe('createDiffsStore llm session/progress/error', () => {
 
     expect(signal?.aborted).toBe(true)
     expect(store.aiResult).toEqual(stored)
-    expect(store.llm!.chat.available).toBe(true)
+    expect(store.llm!.chat?.available).toBe(true)
     const entry = await cache.diffs.get(serializeRef(store.diff!.ref)) as any
     expect(entry.analyzedBy.llm).toEqual(stored)
     expect(entry.llmSession.chatStartIndex).toBe(transcript().length)

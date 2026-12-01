@@ -3,13 +3,13 @@ import type { AssistantMessage } from '@earendil-works/pi-ai'
 import type { LlmSession } from '@pulls.review/core/cache'
 import type { DiffsPayload, GroupedResult } from '@pulls.review/core/types'
 import type { Ref } from 'vue'
-import type { LlmRunner } from '../analyze/llm-runner'
+import type { LlmChatRunner } from '../analyze/llm-runner'
 import { computed, getCurrentScope, onScopeDispose, ref, shallowRef, toRaw } from 'vue'
 import { t } from '../i18n'
 import { localizeError } from '../i18n/core-messages'
 
 export interface LlmChatOptions {
-  runner: LlmRunner
+  runner: Pick<LlmChatRunner, 'chat'>
   diff: Ref<DiffsPayload | undefined>
   session: Ref<LlmSession | undefined>
   onSessionChange: (session: LlmSession) => void | Promise<void>

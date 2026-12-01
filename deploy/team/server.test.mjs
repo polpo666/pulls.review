@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict'
 import { createHash, generateKeyPairSync, verify } from 'node:crypto'
 import { once } from 'node:events'
-import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { request } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { DEFAULT_REVIEW_MODEL, createReviewEngine } from './review-engine.mjs'
+import { DEFAULT_REVIEW_MODEL } from './ai-models.mjs'
 import { createTeamServer, loadCliProxyApiKey, verifyApp } from './server.mjs'
 
 const origin = 'https://review.example.com'
@@ -19,18 +19,12 @@ const repositoryNames = [...repos.keys()].map(path => path.slice('/repos/'.lengt
 const pr = repo + '/pulls/1234'
 const page = '/gh/example-team/product-platform/1234'
 const reviewHead = 'a'.repeat(40)
-const localReview = '/api/local-review/example-team/product-platform/1234?head=' + reviewHead
-const modelCatalog = '/api/local-review/models'
+const analysis = '/api/ai/analysis/example-team/product-platform/1234?head=' + reviewHead + '&model=' + DEFAULT_REVIEW_MODEL + '&locale=zh-CN'
+const modelCatalogPath = '/api/ai/models'
 const selectedModel = 'local/model:v2'
 const proxyModel = 'cliproxy:provider/model:v2'
-const selectedReview = localReview + '&model=' + encodeURIComponent(proxyModel)
-const reviewFile = {
-  filename: 'src/example.js',
-  status: 'modified',
-  patch: '@@ -1 +1 @@\n-oldLine()\n+newLine()',
-  additions: 1,
-  deletions: 1,
-}
+const baseHead = 'b'.repeat(40)
+const mergeHead = 'c'.repeat(40)
 const permissions = { contents: 'read', pull_requests: 'read', metadata: 'read' }
 const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
 const credentials = {
@@ -41,20 +35,19 @@ const credentials = {
   sessionSecret: Buffer.alloc(32, 1),
 }
 
-async function fixture(t, { reviewEngine } = {}) {
+async function fixture(t, { aiRuntime, modelCatalog } = {}) {
   let now = 1_800_000_000_000
   const authorized = new Set(repos.keys())
   let oauthVerifier
   let selectedPermissions = permissions
   let head = reviewHead
-  let nextHead
-  let files = [reviewFile]
-  let rawDiff
+  let base = baseHead
   const upstream = []
   const response = (value, status = 200) => new Response(JSON.stringify(value), { status })
   const server = createTeamServer(credentials, {
     now: () => now,
-    reviewEngine,
+    aiRuntime,
+    modelCatalog,
     async httpFetch(address, options) {
       upstream.push({ address, options })
       assert.equal(options.redirect, 'error')
@@ -119,24 +112,17 @@ async function fixture(t, { reviewEngine } = {}) {
         assert.ok(searchRepo)
         return response({ items: [{ number: 1234 }], total_count: 1 })
       }
-      if (reviewEngine && url.pathname === pr + '/files') {
-        assert.equal(url.searchParams.get('per_page'), '50')
-        const page = Number(url.searchParams.get('page'))
-        assert.ok(Number.isSafeInteger(page) && page > 0)
-        if (nextHead) {
-          head = nextHead
-        }
-        return response(files.slice((page - 1) * 50, page * 50))
+      if (aiRuntime && (url.pathname === pr + '/files' || url.pathname === pr + '/commits')) {
+        assert.equal(url.search, '?per_page=100&page=1')
+        return response([])
       }
-      if (reviewEngine && url.pathname === pr && options.headers.Accept === 'application/vnd.github.diff') {
-        return rawDiff === undefined ? response({}, 406) : new Response(rawDiff)
+      if (aiRuntime && url.pathname === repo + '/compare/' + base + '...' + head) {
+        assert.equal(url.search, '?per_page=1&page=2')
+        return response({ merge_base_commit: { sha: mergeHead } })
       }
       assert.equal(url.pathname, repoApi + '/pulls/1234')
-      if (reviewEngine) {
-        return response({
-          number: 1234, title: 'Review title', body: 'Review description',
-          head: { sha: head }, base: { sha: 'b'.repeat(40) }, changed_files: files.length,
-        })
+      if (aiRuntime) {
+        return response({ number: 1234, head: { sha: head }, base: { sha: base } })
       }
       return response({ number: 1234 })
     },
@@ -209,9 +195,8 @@ async function fixture(t, { reviewEngine } = {}) {
       else authorized.clear()
     },
     overprivilege: () => { selectedPermissions = { ...permissions, issues: 'write' } },
-    setHeadAfterFiles: sha => { nextHead = sha },
-    setFiles: value => { files = value },
-    setRawDiff: value => { rawDiff = value },
+    setHead: sha => { head = sha },
+    setBase: sha => { base = sha },
   }
 }
 
@@ -423,32 +408,10 @@ test('rejects a known public App or an App subscribed to events', async () => {
   }
 })
 
-test('local review requires repo membership and a same-origin start', async t => {
-  const engineCalls = []
-  const reviewEngine = {
-    get: async target => { engineCalls.push(target) },
-    start: async target => { engineCalls.push(target) },
-  }
-  const site = await fixture(t, { reviewEngine })
-  const anonymous = await site.call(localReview)
-  assert.equal(anonymous.status, 401)
-  assert.equal((await site.call(localReview, { method: 'POST' })).status, 401)
-  site.deny(weapp)
-  const member = { Cookie: await site.login() }
-  const noAccess = localReview.replace('product-platform', 'product-miniapp')
-  assert.equal((await site.call(noAccess, { headers: member })).status, 404)
-  assert.equal((await site.call(noAccess, { method: 'POST', headers: { ...member, Origin: origin } })).status, 404)
-  assert.equal((await site.call(localReview, { method: 'POST', headers: member })).status, 403)
-  assert.equal((await site.call(localReview, { method: 'POST', headers: { ...member, Origin: 'https://example.invalid' } })).status, 403)
-  assert.equal((await site.call(localReview + '&head=' + reviewHead, { headers: member })).status, 400)
-  assert.deepEqual(engineCalls, [])
-  assert.equal(site.upstream.some(item => item.address.includes('/access_tokens')), false)
-})
-
 test('the model catalog is authenticated, read-only and exposes model IDs and source enums only', async t => {
   let calls = 0
   let unavailable = false
-  const reviewEngine = {
+  const modelCatalog = {
     async getModels() {
       calls++
       if (unavailable) {
@@ -465,16 +428,16 @@ test('the model catalog is authenticated, read-only and exposes model IDs and so
       }
     },
   }
-  const site = await fixture(t, { reviewEngine })
-  assert.equal((await site.call(modelCatalog, { headers: { Authorization: 'Bearer browser-supplied-token' } })).status, 401)
+  const site = await fixture(t, { aiRuntime: mockRuntime(), modelCatalog })
+  assert.equal((await site.call(modelCatalogPath, { headers: { Authorization: 'Bearer browser-supplied-token' } })).status, 401)
   assert.equal(calls, 0)
   const headers = { Cookie: await site.login(), Origin: origin }
-  const invalidMethod = await site.call(modelCatalog, { method: 'POST', headers })
+  const invalidMethod = await site.call(modelCatalogPath, { method: 'POST', headers })
   assert.equal(invalidMethod.status, 405)
   assert.equal(invalidMethod.headers.allow, 'GET')
-  assert.equal((await site.call(modelCatalog + '?model=unused', { headers })).status, 400)
+  assert.equal((await site.call(modelCatalogPath + '?model=unused', { headers })).status, 400)
   assert.equal(calls, 0)
-  const catalog = await site.call(modelCatalog, { headers })
+  const catalog = await site.call(modelCatalogPath, { headers })
   assert.equal(catalog.status, 200)
   assert.equal(catalog.headers['cache-control'], 'no-store')
   assert.deepEqual(JSON.parse(catalog.body), {
@@ -487,7 +450,7 @@ test('the model catalog is authenticated, read-only and exposes model IDs and so
   })
   assert.equal(calls, 1)
   unavailable = true
-  const failure = await site.call(modelCatalog, { headers })
+  const failure = await site.call(modelCatalogPath, { headers })
   assert.equal(failure.status, 502)
   assert.match(JSON.parse(failure.body).message, /无法读取本地模型列表/)
   assert.doesNotMatch(failure.body, /internal-only catalog/)
@@ -509,301 +472,121 @@ test('CLIProxy credentials are optional and reject malformed values without disc
   }
 })
 
-test('review GET and POST pass exactly one validated model ID to the engine', async t => {
-  const requests = []
-  const reviewEngine = {
-    async get(target) {
-      requests.push(target)
-      return { status: 'idle', head: target.head }
-    },
-    async start(target) {
-      requests.push(target)
-      const error = new Error('internal-only model validation details')
-      error.status = 422
-      throw error
-    },
-  }
-  const site = await fixture(t, { reviewEngine })
-  const headers = { Cookie: await site.login(), Origin: origin }
-  for (const suffix of ['&model=', '&model=one&model=two', '&model=https%3A%2F%2Fexample.invalid', '&apiKey=abc']) {
-    assert.equal((await site.call(localReview + suffix, { headers })).status, 400)
-  }
-  assert.deepEqual(requests, [])
-  const selected = await site.call(selectedReview, { headers })
-  assert.equal(selected.status, 200)
-  assert.deepEqual(JSON.parse(selected.body), { status: 'idle', head: reviewHead, model: proxyModel })
-  const rejected = await site.call(selectedReview, { method: 'POST', headers })
-  assert.equal(rejected.status, 422)
-  assert.deepEqual(JSON.parse(rejected.body), {
-    status: 'failed', head: reviewHead, model: proxyModel, error: '所选本地模型当前不可用。请刷新列表并重新选择。',
-  })
-  assert.deepEqual(requests, Array(2).fill({
-    repository: 'example-team/product-platform', number: 1234, head: reviewHead, model: proxyModel,
-  }))
-})
+function mockRuntime(runNativeAnalysis = async () => assert.fail('analysis must stay idle')) {
+  return { isLocale: value => ['en', 'zh-CN'].includes(value), runNativeAnalysis }
+}
 
-test('local review starts from authoritative GitHub files and checks the head before and after reading them', async t => {
-  const steps = []
-  let currentStatus = 'idle'
-  const reviewEngine = {
-    get: async target => ({ status: currentStatus, head: target.head }),
-    async start(target, loadInput) {
-      steps.push(target)
-      const input = await loadInput()
-      steps.push(input)
-      return { status: 'running', head: target.head }
-    },
-  }
-  const site = await fixture(t, { reviewEngine })
-  const headers = { Cookie: await site.login(), Origin: origin }
-  const idle = await site.call(localReview, { headers })
-  assert.equal(idle.status, 200)
-  assert.equal(idle.headers['cache-control'], 'no-store')
-  assert.deepEqual(JSON.parse(idle.body), { status: 'idle', head: reviewHead, model: DEFAULT_REVIEW_MODEL })
-  const started = await site.call(localReview, { method: 'POST', headers })
-  assert.equal(started.status, 200)
-  assert.deepEqual(JSON.parse(started.body), { status: 'running', head: reviewHead, model: DEFAULT_REVIEW_MODEL })
-  assert.deepEqual(steps, [
-    { repository: 'example-team/product-platform', number: 1234, head: reviewHead, model: DEFAULT_REVIEW_MODEL },
-    { title: 'Review title', body: 'Review description', files: [reviewFile] },
-  ])
-  const stale = await site.call(localReview.replace(reviewHead, 'c'.repeat(40)), { method: 'POST', headers })
-  assert.equal(stale.status, 409)
-  assert.equal(steps.length, 2)
-  site.setHeadAfterFiles('d'.repeat(40))
-  const changed = await site.call(localReview, { method: 'POST', headers })
-  assert.equal(changed.status, 409)
-  assert.match(JSON.parse(changed.body).error, /changed while reading/)
-  assert.equal(steps.length, 3)
-  const upstreamBeforeRunningPoll = site.upstream.length
-  currentStatus = 'running'
-  assert.equal((await site.call(localReview, { headers })).status, 200)
-  assert.equal(site.upstream.length, upstreamBeforeRunningPoll)
-  currentStatus = 'completed'
-  assert.equal((await site.call(localReview, { headers })).status, 409)
-})
-
-test('rejects incomplete patches and independently bounds each GitHub page and the whole review job', async t => {
-  let inputs = 0
-  const reviewEngine = {
-    async start(target, loadInput) {
-      await loadInput()
-      inputs++
-      return { status: 'running', head: target.head }
-    },
-  }
-  const site = await fixture(t, { reviewEngine })
-  const headers = { Cookie: await site.login(), Origin: origin }
-  site.setFiles([{ ...reviewFile, patch: undefined }])
-  assert.equal((await site.call(localReview, { method: 'POST', headers })).status, 422)
-  site.setFiles([{ ...reviewFile, patch: 'x'.repeat(2 * 1024 * 1024) }])
-  const pageTooLarge = await site.call(localReview, { method: 'POST', headers })
-  assert.equal(pageTooLarge.status, 413)
-  assert.match(JSON.parse(pageTooLarge.body).error, /too large/)
-  const patch = '@@ -0,0 +1 @@\n+' + 'x'.repeat(36 * 1024)
-  const files = Array.from({ length: 90 }, (_, index) => ({
-    filename: 'src/large-' + index + '.txt', status: 'added', patch, additions: 1, deletions: 0,
-  }))
-  assert.ok(Buffer.byteLength(patch) * files.length > 3 * 1024 * 1024)
-  site.setFiles(files)
-  const jobTooLarge = await site.call(localReview, { method: 'POST', headers })
-  assert.equal(jobTooLarge.status, 413)
-  assert.match(JSON.parse(jobTooLarge.body).error, /job size limit/)
-  site.setFiles(Array(501).fill(reviewFile))
-  const tooManyFiles = await site.call(localReview, { method: 'POST', headers })
-  assert.equal(tooManyFiles.status, 413)
-  assert.match(JSON.parse(tooManyFiles.body).error, /too many files/)
-  assert.equal(inputs, 0)
-})
-
-test('passes a complete multi-page patch larger than the former single-request budget to the chunking engine', async t => {
-  let input
-  const reviewEngine = {
-    async start(target, loadInput) {
-      input = await loadInput()
-      return { status: 'running', head: target.head }
-    },
-  }
-  const site = await fixture(t, { reviewEngine })
-  const headers = { Cookie: await site.login(), Origin: origin }
-  const patch = '@@ -0,0 +1 @@\n+' + 'x'.repeat(5000)
-  const files = Array.from({ length: 61 }, (_, index) => ({
-    filename: 'src/large-' + index + '.txt', status: 'added', patch, additions: 1, deletions: 0,
-  }))
-  assert.ok(Buffer.byteLength(patch) * files.length > 256 * 1024)
-  site.setFiles(files)
-  const result = await site.call(localReview, { method: 'POST', headers })
-  assert.equal(result.status, 200, result.body)
-  assert.deepEqual(input.files, files)
-  assert.deepEqual(site.upstream.map(item => new URL(item.address)).filter(url => url.pathname === pr + '/files')
-    .map(url => url.searchParams.get('page')), ['1', '2'])
-})
-
-test('recovers matching GitHub raw patches for omitted and truncated text before review', async t => {
-  let input
-  const reviewEngine = {
-    async start(target, loadInput) {
-      input = await loadInput()
-      return { status: 'running', head: target.head }
-    },
-  }
-  const site = await fixture(t, { reviewEngine })
-  const headers = { Cookie: await site.login(), Origin: origin }
-  const renamed = {
-    filename: 'src/café moved.js', previous_filename: 'src/café.js', status: 'renamed',
-    patch: '@@ -1 +1 @@\n-oldLine()', additions: 1, deletions: 1,
-  }
-  const deleted = {
-    filename: 'src/space file.txt', status: 'removed', additions: 0, deletions: 1,
-  }
-  const raw = [
-    'diff --git "a/src/caf\\303\\251.js" "b/src/caf\\303\\251 moved.js"',
-    'similarity index 90%',
-    '--- "a/src/caf\\303\\251.js"',
-    '+++ "b/src/caf\\303\\251 moved.js"',
-    '@@ -1 +1 @@',
-    '-oldLine()',
-    '+newLine()',
-    'diff --git a/src/space file.txt b/src/space file.txt',
-    'deleted file mode 100644',
-    '--- a/src/space file.txt\t',
-    '+++ /dev/null',
-    '@@ -1 +0,0 @@',
-    '-deleted line',
-  ].join('\n')
-  site.setFiles([renamed, deleted])
-  site.setRawDiff(raw)
-  assert.equal((await site.call(localReview, { method: 'POST', headers })).status, 200)
-  assert.deepEqual(input.files, [
-    { filename: renamed.filename, status: 'renamed', patch: reviewFile.patch, additions: 1, deletions: 1 },
-    { ...deleted, patch: '@@ -1 +0,0 @@\n-deleted line' },
-  ])
-  const before = site.upstream.slice(-4)
-  assert.deepEqual(before.map(item => [new URL(item.address).pathname, item.options.headers.Accept]), [
-    [pr, 'application/vnd.github+json'],
-    [pr + '/files', 'application/vnd.github+json'],
-    [pr, 'application/vnd.github.diff'],
-    [pr, 'application/vnd.github+json'],
-  ])
-  site.setRawDiff(raw.replace('--- "a/src/caf\\303\\251.js"', '--- a/src/not-the-original.js'))
-  assert.equal((await site.call(localReview, { method: 'POST', headers })).status, 422)
-  site.setRawDiff(raw.replace('-deleted line', ' unmodified line'))
-  assert.equal((await site.call(localReview, { method: 'POST', headers })).status, 422)
-})
-
-test('returns a bounded busy response if local review capacity is exhausted', async t => {
-  const reviewEngine = {
-    async start() {
-      const error = new Error('internal-only details')
-      error.status = 429
-      throw error
-    },
-  }
-  const site = await fixture(t, { reviewEngine })
-  const headers = { Cookie: await site.login(), Origin: origin }
-  const busy = await site.call(localReview, { method: 'POST', headers })
-  assert.equal(busy.status, 429)
-  assert.deepEqual(JSON.parse(busy.body), {
-    status: 'failed', head: reviewHead, model: DEFAULT_REVIEW_MODEL, error: 'Local review is busy. Try again shortly.',
-  })
-})
-
-test('runs an end-to-end private result through the actual engine and HTTP API', async t => {
-  const stateDirectory = await mkdtemp(join(tmpdir(), 'pulls-review-integration-'))
-  t.after(() => rm(stateDirectory, { recursive: true, force: true }))
-  const finding = {
-    file: reviewFile.filename, line: 1, severity: 'medium', title: 'Example', evidence: 'Example consequence.',
-  }
-  const reviewEngine = createReviewEngine({
-    stateDirectory,
-    async httpFetch(address, requestOptions) {
-      assert.equal(requestOptions.redirect, 'error')
-      assert.equal(requestOptions.headers.Authorization, undefined)
-      if (address === 'https://models.example.com/v1/models') {
-        return new Response(JSON.stringify({ data: [{ id: DEFAULT_REVIEW_MODEL }] }))
+function mockCatalog(ids = []) {
+  return {
+    async select(id) {
+      if (!ids.includes(id)) {
+        throw Object.assign(new Error('private credential and provider details'), { status: 422 })
       }
-      assert.equal(address, 'https://models.example.com/v1/chat/completions')
-      const { messages, model } = JSON.parse(requestOptions.body)
-      assert.equal(model, DEFAULT_REVIEW_MODEL)
-      assert.deepEqual(JSON.parse(messages[1].content).files, [{ file: reviewFile.filename, patch: reviewFile.patch }])
-      const output = { findings: [{ ...finding, quote: 'newLine()' }] }
-      return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(output) }, finish_reason: 'stop' }] }))
+      return { rawModel: id === proxyModel ? 'provider/model:v2' : id, config: { url: 'https://model.invalid/v1', apiKey: 'backend-only-test-key' } }
     },
-  })
-  const site = await fixture(t, { reviewEngine })
+  }
+}
+
+async function pollAnalysis(site, path, headers) {
+  for (let attempt = 0; attempt < 20; attempt++) {
+    const current = await site.call(path, { headers })
+    if (current.status !== 202)
+      return current
+    await new Promise(setImmediate)
+  }
+  assert.fail('analysis stayed in the running state')
+}
+
+test('retired review routes are gone and native analysis requires repository membership and a same-origin start', async t => {
+  const site = await fixture(t, { aiRuntime: mockRuntime(), modelCatalog: mockCatalog() })
+  assert.equal((await site.call('/api/local-review/models')).status, 404)
+  assert.equal((await site.call('/api/local-review/example-team/product-platform/1234')).status, 404)
+  assert.equal((await site.call(analysis)).status, 401)
+  assert.equal((await site.call(analysis, { method: 'POST' })).status, 401)
+  site.deny(weapp)
   const headers = { Cookie: await site.login(), Origin: origin }
-  const started = await site.call(localReview, { method: 'POST', headers })
-  assert.equal(started.status, 200)
-  assert.equal(JSON.parse(started.body).status, 'running')
-  const target = { repository: 'example-team/product-platform', number: 1234, head: reviewHead }
-  assert.equal((await reviewEngine.wait(target)).status, 'completed')
-  const completed = await site.call(localReview, { headers })
+  const noAccess = analysis.replace('product-platform', 'product-miniapp')
+  assert.equal((await site.call(noAccess, { headers })).status, 404)
+  assert.equal((await site.call(noAccess, { method: 'POST', headers })).status, 404)
+  assert.equal((await site.call(analysis, { method: 'POST', headers: { ...headers, Origin: 'https://example.invalid' } })).status, 403)
+  assert.equal((await site.call(analysis + '&head=' + reviewHead, { headers })).status, 400)
+  assert.equal((await site.call(analysis.replace('zh-CN', 'zz'), { headers })).status, 400)
+  assert.equal((await site.call(analysis, { headers })).status, 404)
+  assert.equal(site.upstream.some(item => item.address.includes('/access_tokens')), false)
+})
+
+test('starts native analysis with one scoped GitHub token and reuses the result only for authorized readers', async t => {
+  const selected = analysis.replace(DEFAULT_REVIEW_MODEL, encodeURIComponent(proxyModel))
+  const expected = { result: { overallSummary: 'Fixture grouping' }, transcript: [] }
+  let starts = 0
+  let done
+  const gate = new Promise(resolve => { done = resolve })
+  t.after(done)
+  const aiRuntime = mockRuntime(async ({ owner, repo: repoName, number, head, locale, modelId, baseURL, apiKey, githubRequest }) => {
+    starts++
+    assert.deepEqual({ owner, repoName, number, head, locale, modelId, baseURL, apiKey }, {
+      owner: 'example-team', repoName: 'product-platform', number: '1234', head: reviewHead, locale: 'zh-CN',
+      modelId: 'provider/model:v2', baseURL: 'https://model.invalid/v1', apiKey: 'backend-only-test-key',
+    })
+    assert.equal((await githubRequest(pr + '/files?per_page=100&page=1', { method: 'GET' })).ok, true)
+    assert.equal((await githubRequest(repo + '/compare/' + baseHead + '...' + reviewHead + '?per_page=1&page=2', { method: 'GET' })).ok, true)
+    await assert.rejects(() => githubRequest(pr + '/comments?per_page=100&page=1', { method: 'GET' }), /Invalid GitHub analysis request/)
+    await assert.rejects(() => githubRequest(pr, { method: 'POST' }), /Invalid GitHub analysis request/)
+    await assert.rejects(() => githubRequest(pr.replace(repo, weapp), { method: 'GET' }), /Invalid GitHub analysis request/)
+    await assert.rejects(() => githubRequest(repo + '/contents/wrong?ref=' + 'd'.repeat(40), { method: 'GET' }), /Invalid GitHub analysis request/)
+    await gate
+    return expected
+  })
+  const site = await fixture(t, { aiRuntime, modelCatalog: mockCatalog([proxyModel]) })
+  const headers = { Cookie: await site.login(), Origin: origin }
+  const invalidModel = await site.call(analysis, { method: 'POST', headers })
+  assert.equal(invalidModel.status, 422)
+  assert.doesNotMatch(invalidModel.body, /private credential/)
+  const simultaneous = await Promise.all([site.call(selected, { method: 'POST', headers }), site.call(selected, { method: 'POST', headers })])
+  for (const reply of simultaneous) {
+    assert.equal(reply.status, 202)
+    assert.deepEqual(JSON.parse(reply.body), { state: 'running' })
+  }
+  assert.equal((await site.call(selected, { headers })).status, 202)
+  assert.equal((await site.call(selected.replace('zh-CN', 'en'), { method: 'POST', headers })).status, 429)
+  assert.equal(starts, 1)
+  done()
+  const completed = await pollAnalysis(site, selected, headers)
   assert.equal(completed.status, 200)
-  assert.deepEqual(JSON.parse(completed.body).findings, [finding])
-  const file = await stat(join(stateDirectory, 'example-team__product-platform-1234-' + reviewHead + '.json'))
-  assert.equal(file.mode & 0o777, 0o600)
+  assert.deepEqual(JSON.parse(completed.body), { state: 'completed', ...expected })
+  assert.equal(completed.headers['cache-control'], 'no-store')
+  const cached = await site.call(selected, { headers })
+  assert.equal(cached.status, 200)
+  assert.deepEqual(JSON.parse(cached.body), { state: 'completed', ...expected })
+  assert.equal(starts, 1)
+  const restarted = await site.call(selected, { method: 'POST', headers })
+  assert.equal(restarted.status, 202)
+  assert.equal((await pollAnalysis(site, selected, headers)).status, 200)
+  assert.doesNotMatch(completed.body, /backend-only-test-key|model.invalid/)
+  assert.equal((await site.call(analysis, { headers })).status, 404)
+  assert.equal((await site.call(selected, {})).status, 401)
+  site.revoke(repo)
+  assert.equal((await site.call(selected, { headers })).status, 404)
+  assert.equal(starts, 2)
 })
 
-test('reviews all 151 paginated files with the selected CLIProxy model and a recovered patch', async t => {
-  const stateDirectory = await mkdtemp(join(tmpdir(), 'pulls-review-large-integration-'))
-  t.after(() => rm(stateDirectory, { recursive: true, force: true }))
-  const proxy = 'https://model-proxy.example.com/v1'
-  const model = 'gpt-6.2-sol'
-  const requestedModel = 'cliproxy:' + model
-  const reviewedNames = new Set()
-  let chunks = 0
-  const reviewEngine = createReviewEngine({
-    stateDirectory, cliproxyApiKey: 'fixture-only-key',
-    async httpFetch(address, options) {
-      if (address === 'https://models.example.com/v1/models') {
-        return Response.json({ data: [{ id: DEFAULT_REVIEW_MODEL }] })
-      }
-      assert.equal(options.headers.Authorization, 'Bearer fixture-only-key')
-      if (address === proxy + '/models') {
-        return Response.json({ data: [{ id: model }] })
-      }
-      assert.equal(address, proxy + '/chat/completions')
-      assert.ok(Buffer.byteLength(options.body) <= 128 * 1024)
-      const body = JSON.parse(options.body)
-      assert.equal(body.model, model)
-      for (const { file } of JSON.parse(body.messages[1].content).files) {
-        reviewedNames.add(file)
-      }
-      chunks++
-      return Response.json({ choices: [{ message: { content: '{"findings":[]}' }, finish_reason: 'stop' }] })
-    },
+test('rejects a stale head before starting and drops analysis when the base moves during inference', async t => {
+  let starts = 0
+  let site
+  const aiRuntime = mockRuntime(async () => {
+    starts++
+    site.setBase('d'.repeat(40))
+    return { result: { overallSummary: 'Stale result' }, transcript: [] }
   })
-  const site = await fixture(t, { reviewEngine })
+  site = await fixture(t, { aiRuntime, modelCatalog: mockCatalog([DEFAULT_REVIEW_MODEL]) })
   const headers = { Cookie: await site.login(), Origin: origin }
-  const patch = '@@ -0,0 +1 @@\n+' + 'x'.repeat(3800)
-  const files = Array.from({ length: 150 }, (_, index) => ({
-    filename: 'src/large-' + index + '.txt', status: 'added', patch, additions: 1, deletions: 0,
-  }))
-  const omitted = { filename: 'src/deletion-heavy.txt', status: 'modified', additions: 87, deletions: 3700 }
-  files.push(omitted)
-  site.setFiles(files)
-  site.setRawDiff([
-    'diff --git a/' + omitted.filename + ' b/' + omitted.filename,
-    '--- a/' + omitted.filename,
-    '+++ b/' + omitted.filename,
-    '@@ -1,3700 +1,87 @@',
-    ...Array(omitted.deletions).fill('-' + 'x'.repeat(46)),
-    ...Array(omitted.additions).fill('+' + 'y'.repeat(46)),
-  ].join('\n'))
-  const reviewURL = localReview + '&model=' + encodeURIComponent(requestedModel)
-  const started = await site.call(reviewURL, { method: 'POST', headers })
-  assert.equal(started.status, 200)
-  assert.equal(JSON.parse(started.body).status, 'running')
-  const target = { repository: 'example-team/product-platform', number: 1234, head: reviewHead, model: requestedModel }
-  assert.equal((await reviewEngine.wait(target)).status, 'completed')
-  const completed = await site.call(reviewURL, { headers })
-  assert.equal(completed.status, 200)
-  const result = JSON.parse(completed.body)
-  assert.equal(result.model, requestedModel)
-  assert.equal(result.reviewedFiles, 151)
-  assert.equal(result.skippedFiles, 0)
-  assert.equal(result.reviewedChangedLines, files.length - 1 + omitted.additions + omitted.deletions)
-  assert.equal(result.reviewedChunks, chunks)
-  assert.ok(chunks > 1)
-  assert.deepEqual(reviewedNames, new Set(files.map(file => file.filename)))
+  site.setHead('e'.repeat(40))
+  assert.equal((await site.call(analysis, { method: 'POST', headers })).status, 409)
+  assert.equal(starts, 0)
+  site.setHead(reviewHead)
+  assert.equal((await site.call(analysis, { method: 'POST', headers })).status, 202)
+  const failed = await pollAnalysis(site, analysis, headers)
+  assert.equal(failed.status, 200)
+  assert.deepEqual(JSON.parse(failed.body), { state: 'failed', error: 'Pull request changed. Reload the pull request.' })
+  assert.equal(starts, 1)
 })

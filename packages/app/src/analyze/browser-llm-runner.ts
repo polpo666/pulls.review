@@ -1,4 +1,4 @@
-import type { LlmChatInput, LlmRunner } from './llm-runner'
+import type { LlmChatInput, LlmChatRunner } from './llm-runner'
 import { resolveModel } from '@pulls.review/core/analyze'
 import { diagnostics } from '@pulls.review/core/diagnostics'
 import { settings } from '../state/settings'
@@ -17,7 +17,7 @@ function resolveConfiguredModel() {
 // The check must sit in the same function as the import for the bundler to see that.
 
 async function chat({ diff, session, text, signal, onMessages, onGroupingUpdate }: LlmChatInput) {
-  if (!import.meta.env.PR_LLM)
+  if (!import.meta.env.PR_LLM || import.meta.env.PR_TEAM)
     throw new Error(NOT_COMPILED_MESSAGE)
   const resolved = resolveConfiguredModel()
   const { createChatSession } = await import('@pulls.review/core/llm')
@@ -43,10 +43,10 @@ async function chat({ diff, session, text, signal, onMessages, onGroupingUpdate 
 }
 
 /** Runs core's pi loop in this browser, with the model and language from Settings. */
-export const browserLlmRunner: LlmRunner = {
-  isSetup: () => import.meta.env.PR_LLM && resolveModel(settings.value.llm) !== undefined,
+export const browserLlmRunner: LlmChatRunner = {
+  isSetup: () => import.meta.env.PR_LLM && !import.meta.env.PR_TEAM && resolveModel(settings.value.llm) !== undefined,
   async analyze(diff, options) {
-    if (!import.meta.env.PR_LLM)
+    if (!import.meta.env.PR_LLM || import.meta.env.PR_TEAM)
       throw new Error(NOT_COMPILED_MESSAGE)
     const resolved = resolveConfiguredModel()
     // Read once per run so a mid-run settings change can't split the prompt and the stamp.

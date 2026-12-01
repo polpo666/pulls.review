@@ -251,7 +251,7 @@ async function submitDraft(body: string, mode: 'single' | 'review') {
 // --- Asking the chat about selected lines (`chatDraft` is absent outside `DiffsPage`) ---
 
 const chatDraft = inject(chatDraftKey, undefined)
-const canAsk = computed(() => !!chatDraft && !!props.store.aiResult && (props.store.llm?.chat.available ?? false) && !props.file.isBinary)
+const canAsk = computed(() => !!chatDraft && !!props.store.aiResult && (props.store.llm?.chat?.available ?? false) && !props.file.isBinary)
 const selectedRange = ref<SelectedLineRange>()
 const selectionQuote = computed(() => canAsk.value && selectedRange.value
   ? buildChatQuote(props.file, selectedRange.value, { old: fullOldContent.value, new: fullNewContent.value })

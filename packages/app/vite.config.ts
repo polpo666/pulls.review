@@ -13,7 +13,7 @@ export default defineConfig(({ mode }) => {
     resolve: {
       alias,
     },
-    define: features({ llm: !team, embed: false, team }),
+    define: features({ llm: true, embed: false, team }),
     build: team ? { outDir: 'dist-team' } : undefined,
   }
 })

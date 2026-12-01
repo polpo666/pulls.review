@@ -24,7 +24,7 @@ const { locale } = useI18n()
 <template>
   <div class="flex shrink-0 items-center gap-1">
     <slot />
-    <LanguageMenu />
+    <LanguageMenu v-if="!isTeam" />
     <ActionIconButton icon="i-ph:gear-duotone" :label="$t('common.settings')" :tooltip="$t('common.settings')" @click="openSettings()" />
     <DarkToggle v-if="!isEmbedded" />
     <form v-if="isTeam" method="post" action="/auth/logout">

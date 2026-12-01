@@ -24,9 +24,10 @@ export interface DiffsStoreLlm {
   readonly transcript: AgentMessage[]
   readonly error: Error | undefined
   reanalyze: () => Promise<void>
+  readonly canAbort?: boolean
   /** Stops the in-flight run (and any chat) - leaves `error` unset. */
   abort: () => void
-  readonly chat: {
+  readonly chat?: {
     readonly available: boolean
     readonly messages: AgentMessage[]
     readonly isStreaming: boolean

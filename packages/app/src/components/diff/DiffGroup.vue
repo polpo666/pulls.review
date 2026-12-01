@@ -13,6 +13,7 @@ import { fileListLayout } from '../../state/file-list'
 import { GROUP_ASIDE_MAX_RATIO, GROUP_ASIDE_MIN_WIDTH, groupAsideWidth } from '../../state/group-aside'
 import { showGroupSidebar } from '../../state/group-nav'
 import { scrollBehavior } from '../../state/smooth-scroll'
+import { analysisMarkdownProps } from '../markdown/analysis-markdown'
 import CriticalMark from './CriticalMark.vue'
 import DiffGroup from './DiffGroup.vue'
 import DiffGroupNav from './DiffGroupNav.vue'
@@ -160,7 +161,7 @@ function navigateToFile(sha: string) {
       </div>
       <template v-if="!collapsed">
         <Suspense v-if="group.summary">
-          <Markdown :value="group.summary" class="max-w-200 px-2 text-sm op-fade" />
+          <Markdown :value="group.summary" v-bind="analysisMarkdownProps" class="max-w-200 px-2 text-sm op-fade" />
         </Suspense>
         <!-- The sidebar already lists this subtree, so the inline sub-nav would only repeat it. -->
         <DiffGroupNav
@@ -234,7 +235,7 @@ function navigateToFile(sha: string) {
         </header>
         <template v-if="!collapsed">
           <Suspense v-if="group.summary && !isChapter">
-            <Markdown :value="group.summary" class="border-b border-base pb-2 pl2 text-sm op-fade" />
+            <Markdown :value="group.summary" v-bind="analysisMarkdownProps" class="border-b border-base pb-2 pl2 text-sm op-fade" />
           </Suspense>
           <FileTree
             class="min-h-0 flex-1"

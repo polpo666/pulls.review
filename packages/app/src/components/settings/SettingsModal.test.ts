@@ -29,6 +29,7 @@ describe('workspace settings', () => {
       global: { plugins: [i18n], stubs: { Teleport: true } },
     })
     try {
+      expect(wrapper.find('button[aria-label="Language"]').exists()).toBe(false)
       await wrapper.get('button[aria-label="Settings"]').trigger('click')
       expect(wrapper.get('[role="tablist"]').findAll('[role="tab"]')).toHaveLength(4)
       expect(wrapper.text()).toContain('Team GitHub sign-in')
@@ -36,8 +37,8 @@ describe('workspace settings', () => {
 
       settingsModalTab.value = 'ai'
       await vi.waitFor(() => expect(wrapper.text()).toContain('inkling-2-mini'))
-      expect(wrapper.text()).toContain('Team review models')
-      expect(wrapper.text()).toContain('Selecting CLIProxy sends review input')
+      expect(wrapper.text()).toContain('Team AI analysis models')
+      expect(wrapper.text()).toContain('Selecting CLIProxy sends analysis input')
       expect(wrapper.text()).not.toContain('The model list is temporarily unavailable.')
       expect(wrapper.find('input').exists()).toBe(false)
       expect(wrapper.find('[role="combobox"]').exists()).toBe(false)
@@ -50,7 +51,7 @@ describe('workspace settings', () => {
       expect(wrapper.text()).toContain('Auto refresh')
       expect(browserCredentials.github).not.toHaveBeenCalled()
       expect(browserCredentials.models).not.toHaveBeenCalled()
-      expect(fetch).toHaveBeenCalledExactlyOnceWith('/api/local-review/models', expect.anything())
+      expect(fetch).toHaveBeenCalledExactlyOnceWith('/api/ai/models', expect.anything())
     }
     finally {
       wrapper.unmount()

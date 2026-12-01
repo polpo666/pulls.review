@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { DEFAULT_REVIEW_MODEL, createReviewEngine, isReviewModelId } from './review-engine.mjs'
+import { createModelCatalog, isReviewModelId } from './ai-models.mjs'
 
 const ORIGIN = 'https://review.example.com'
 const GITHUB_API = 'https://api.github.com'
@@ -23,13 +23,15 @@ const SESSION_TTL = 60 * 60_000
 const ACCESS_CHECK_TTL = 5 * 60_000
 const STATE_LIMIT = 1024
 const MAX_RESPONSE_BYTES = 16 * 1024 * 1024
-const MAX_REVIEW_FILES = 500
-const REVIEW_FILES_PER_PAGE = 50
-const MAX_REVIEW_JOB_BYTES = 3 * 1024 * 1024
-const MAX_REVIEW_PAGE_BYTES = 2 * 1024 * 1024
-const MAX_REVIEW_RAW_DIFF_BYTES = 8 * 1024 * 1024
-const LOCAL_REVIEW_PREFIX = '/api/local-review'
-const LOCAL_REVIEW_MODELS = LOCAL_REVIEW_PREFIX + '/models'
+const AI_ANALYSIS_PREFIX = '/api/ai/analysis'
+const AI_MODELS = '/api/ai/models'
+const ANALYSIS_TTL = 60 * 60_000
+const ANALYSIS_TIMEOUT = 10 * 60_000
+const ANALYSIS_CACHE_ENTRIES = 24
+const ANALYSIS_CACHE_BYTES = 8 * 1024 * 1024
+const MAX_ANALYSIS_RESULT_BYTES = 2 * 1024 * 1024
+const MAX_ANALYSIS_GITHUB_BYTES = 32 * 1024 * 1024
+const MAX_ANALYSIS_GITHUB_REQUESTS = 128
 const RANDOM_ID = /^[a-zA-Z0-9_-]{43}$/
 const SHA = /^[0-9a-fA-F]{40}$/
 const POSITIVE_INTEGER = /^[1-9][0-9]*$/
@@ -39,7 +41,7 @@ const RAW_MEDIA = 'application/vnd.github.raw'
 
 class ServiceError extends Error {}
 
-class ReviewRequestError extends ServiceError {
+class AnalysisRequestError extends ServiceError {
   constructor(status, message) {
     super(message)
     this.status = status
@@ -115,11 +117,12 @@ function githubClient(credentials, httpFetch, now) {
     return message + '.' + sign('RSA-SHA256', Buffer.from(message), credentials.key).toString('base64url')
   }
 
-  async function rest(token, path, { method = 'GET', body, accept = JSON_MEDIA } = {}) {
+  async function rest(token, path, { method = 'GET', body, accept = JSON_MEDIA, signal } = {}) {
+    const timeout = AbortSignal.timeout(12_000)
     return httpFetch(GITHUB_API + path, {
       method,
       redirect: 'error',
-      signal: AbortSignal.timeout(12_000),
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       headers: {
         Accept: accept,
         'User-Agent': 'review.example.com pulls.review',
@@ -408,8 +411,12 @@ function authenticatedId(secret, purpose, raw) {
 }
 
 function sendJSON(response, status, data) {
+  sendJSONText(response, status, JSON.stringify(data))
+}
+
+function sendJSONText(response, status, json) {
   response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' })
-  response.end(JSON.stringify(data))
+  response.end(json)
 }
 
 function sendPage(response, status, title, message) {
@@ -444,221 +451,106 @@ async function proxyBody(response, maxBytes = MAX_RESPONSE_BYTES) {
   }
 }
 
-async function reviewJSON(github, token, path) {
-  const upstream = await github.rest(token, path)
-  if (!upstream.ok) {
-    await upstream.body?.cancel()
-    if (upstream.status === 404) {
-      throw new ReviewRequestError(404, 'Pull request unavailable')
-    }
-    throw new ReviewRequestError(502, 'Could not read pull request from GitHub')
+function analysisTarget(url, repository, isLocale) {
+  const number = url.pathname.slice(AI_ANALYSIS_PREFIX.length + repository.length + 2)
+  const parameters = url.searchParams
+  const head = parameters.get('head')
+  const model = parameters.get('model')
+  const locale = parameters.get('locale')
+  if (url.pathname !== AI_ANALYSIS_PREFIX + '/' + repository + '/' + number
+    || !/^[1-9][0-9]{0,9}$/.test(number) || !SHA.test(head ?? '')
+    || parameters.size !== 3 || [...parameters.keys()].some(key => parameters.getAll(key).length !== 1)) {
+    throw new AnalysisRequestError(400, 'A pull request number, exact head SHA, model and language are required')
   }
-  const body = await proxyBody(upstream, MAX_REVIEW_PAGE_BYTES)
-  if (!body) {
-    throw new ReviewRequestError(413, 'Pull request is too large for local review')
+  if (!isReviewModelId(model) || !isLocale(locale)) {
+    throw new AnalysisRequestError(400, 'Invalid AI analysis model or language')
   }
-  try {
-    return JSON.parse(body.toString('utf8'))
-  }
-  catch {
-    throw new ReviewRequestError(502, 'Invalid pull request data from GitHub')
-  }
+  return { repository, number, head: head.toLowerCase(), model, locale }
 }
 
-function hasExpectedPatchCounts(file, patch) {
-  if (file.additions === 0 && file.deletions === 0) {
-    return patch === ''
-  }
-  if (!patch.startsWith('@@ ')) {
-    return false
-  }
-  let additions = 0
-  let deletions = 0
-  for (let start = 0; start < patch.length;) {
-    if (patch[start] === '+') additions++
-    if (patch[start] === '-') deletions++
-    const end = patch.indexOf('\n', start)
-    if (end < 0) break
-    start = end + 1
-  }
-  return additions === file.additions && deletions === file.deletions
-}
-
-const GIT_PATH_ESCAPES = { a: 7, b: 8, t: 9, n: 10, v: 11, f: 12, r: 13, '"': 34, '\\': 92 }
-
-function rawDiffPath(header, side) {
-  const name = header?.slice(4).split('\t', 1)[0]
-  if (name === '/dev/null') {
-    return null
-  }
-  let path = name
-  if (name?.startsWith('"')) {
-    if (!name.endsWith('"')) return undefined
-    const quoted = name.slice(1, -1)
-    const parts = /\\([abtnvfr"\\]|[0-3][0-7]{2})|([^\\"]+)/gy
-    const bytes = []
-    let offset = 0
-    while (offset < quoted.length) {
-      const match = parts.exec(quoted)
-      if (!match) return undefined
-      const [, escape, literal] = match
-      bytes.push(escape ? Buffer.from([GIT_PATH_ESCAPES[escape] ?? Number.parseInt(escape, 8)]) : Buffer.from(literal))
-      offset = parts.lastIndex
-    }
-    try {
-      path = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(bytes))
-    }
-    catch {
-      return undefined
-    }
-  }
-  return path?.startsWith(side + '/') ? path.slice(2) : undefined
-}
-
-async function fillReviewPatches(github, token, prPath, missing) {
-  const incomplete = () => new ReviewRequestError(422, 'GitHub did not provide a complete patch for this pull request')
-  const response = await github.rest(token, prPath, { accept: DIFF_MEDIA })
+async function loadAnalysisHead(github, token, target, signal) {
+  const response = await github.rest(token, repoPath(target.repository) + '/pulls/' + target.number, { signal })
   if (!response.ok) {
     await response.body?.cancel()
-    throw incomplete()
+    if (response.status === 404)
+      throw new AnalysisRequestError(404, 'Pull request unavailable')
+    throw new AnalysisRequestError(502, 'Could not read pull request from GitHub')
   }
-  const body = await proxyBody(response, MAX_REVIEW_RAW_DIFF_BYTES)
-  if (!body) {
-    throw new ReviewRequestError(413, 'Pull request raw diff is too large for local review')
+  let metadata
+  try {
+    const bytes = await proxyBody(response, 1024 * 1024)
+    metadata = JSON.parse(bytes?.toString('utf8'))
   }
-  const found = new Map()
-  for (const section of body.toString('utf8').split(/(?:^|\n)diff --git /).slice(1)) {
-    const hunk = section.indexOf('\n@@ ')
-    if (hunk < 0) continue
-    const headers = section.slice(0, hunk).split('\n')
-    const oldPath = rawDiffPath(headers.find(line => line.startsWith('--- ')), 'a')
-    const newPath = rawDiffPath(headers.find(line => line.startsWith('+++ ')), 'b')
-    const name = newPath === null ? oldPath : newPath
-    const item = missing.get(name)
-    if (!item) continue
-    const { file, previousFilename } = item
-    const expectedOld = file.status === 'added' ? null : previousFilename ?? file.filename
-    const expectedNew = file.status === 'removed' ? null : file.filename
-    const patch = section.slice(hunk + 1)
-    if (found.has(name) || oldPath !== expectedOld || newPath !== expectedNew || !hasExpectedPatchCounts(file, patch)) {
-      throw incomplete()
-    }
-    found.set(name, patch)
+  catch {
+    throw new AnalysisRequestError(502, 'Invalid pull request metadata from GitHub')
   }
-  if (found.size !== missing.size) {
-    throw incomplete()
+  if (metadata?.number !== Number(target.number) || !SHA.test(metadata.head?.sha ?? '') || !SHA.test(metadata.base?.sha ?? '')) {
+    throw new AnalysisRequestError(502, 'Invalid pull request metadata from GitHub')
   }
-  return found
+  const head = metadata.head.sha.toLowerCase()
+  const base = metadata.base.sha.toLowerCase()
+  if (head !== target.head || target.base && base !== target.base) {
+    throw new AnalysisRequestError(409, 'Pull request changed. Reload the pull request.')
+  }
+  return { head, base }
 }
 
-function createReviewSource(github) {
-  async function metadata(token, repository, number) {
-    const pr = await reviewJSON(github, token, repoPath(repository) + '/pulls/' + number)
-    if (pr?.number !== number || !SHA.test(pr.head?.sha ?? '') || !SHA.test(pr.base?.sha ?? '')
-      || !Number.isSafeInteger(pr.changed_files) || pr.changed_files < 0 || typeof pr.title !== 'string') {
-      throw new ReviewRequestError(502, 'Invalid pull request metadata from GitHub')
-    }
-    return pr
-  }
+function createAnalysisGithubRequest(github, token, target, signal) {
+  const repositoryPath = repoPath(target.repository)
+  const pullPath = repositoryPath + '/pulls/' + target.number
+  const comparePath = repositoryPath + '/compare/' + target.base + '...' + target.head
+  const filePrefix = repositoryPath + '/contents/'
+  const contentsRefs = new Set([target.base, target.head])
+  let requests = 0
+  let remainingBytes = MAX_ANALYSIS_GITHUB_BYTES
 
-  async function getHead(repository, number) {
-    const token = await github.tokenForRepository(repository)
-    return (await metadata(token, repository, number)).head.sha.toLowerCase()
+  return async (path, init) => {
+    if (!path.startsWith(repositoryPath + '/') || init?.method !== 'GET' || init.body !== undefined) {
+      throw new AnalysisRequestError(403, 'Invalid GitHub analysis request')
+    }
+    const url = new URL('/api/github' + path, ORIGIN)
+    const query = clientRequest(url, new Headers(init.headers).get('Accept'))
+    const endpoint = url.pathname.slice('/api/github'.length)
+    const compare = endpoint === comparePath && query?.accept === JSON_MEDIA
+    const permitted = endpoint === pullPath || endpoint === pullPath + '/files' || endpoint === pullPath + '/commits'
+      || compare || (endpoint.startsWith(filePrefix) && contentsRefs.has(url.searchParams.get('ref')))
+    if (!query || query.repository !== target.repository || !permitted) {
+      throw new AnalysisRequestError(403, 'Invalid GitHub analysis request')
+    }
+    if (++requests > MAX_ANALYSIS_GITHUB_REQUESTS || remainingBytes <= 0) {
+      throw new AnalysisRequestError(413, 'Pull request data exceeds the AI analysis limit')
+    }
+    const upstream = await github.rest(token, query.path, {
+      accept: query.accept,
+      signal: init.signal ? AbortSignal.any([signal, init.signal]) : signal,
+    })
+    if (!upstream.ok) {
+      await upstream.body?.cancel()
+      return new Response(null, { status: upstream.status })
+    }
+    const body = await proxyBody(upstream, Math.min(remainingBytes, MAX_RESPONSE_BYTES))
+    if (!body || body.length > remainingBytes) {
+      throw new AnalysisRequestError(413, 'Pull request data exceeds the AI analysis limit')
+    }
+    remainingBytes -= body.length
+    if (compare) {
+      const mergeBase = JSON.parse(body.toString('utf8')).merge_base_commit?.sha
+      if (!SHA.test(mergeBase ?? '')) {
+        throw new AnalysisRequestError(502, 'Invalid merge base from GitHub')
+      }
+      contentsRefs.add(mergeBase)
+    }
+    return new Response(body, { headers: { 'Content-Type': query.accept } })
   }
-
-  async function load({ repository, number, head }) {
-    const token = await github.tokenForRepository(repository)
-    const pr = await metadata(token, repository, number)
-    if (pr.head.sha.toLowerCase() !== head) {
-      throw new ReviewRequestError(409, 'Pull request head changed. Reload the pull request.')
-    }
-    if (pr.changed_files > MAX_REVIEW_FILES) {
-      throw new ReviewRequestError(413, 'Pull request has too many files for local review')
-    }
-    const prPath = repoPath(repository) + '/pulls/' + number
-    const paths = new Set()
-    const missing = new Map()
-    const files = []
-    let bytes = 0
-    function addBytes(value) {
-      bytes += Buffer.byteLength(value)
-      if (bytes > MAX_REVIEW_JOB_BYTES) {
-        throw new ReviewRequestError(413, 'Pull request exceeds the local review job size limit')
-      }
-    }
-    for (let page = 1; page <= Math.ceil(pr.changed_files / REVIEW_FILES_PER_PAGE); page++) {
-      const path = prPath + '/files?per_page=' + REVIEW_FILES_PER_PAGE + '&page=' + page
-      const items = await reviewJSON(github, token, path)
-      if (!Array.isArray(items) || items.length !== Math.min(REVIEW_FILES_PER_PAGE, pr.changed_files - files.length)) {
-        throw new ReviewRequestError(409, 'Pull request files changed. Reload the pull request.')
-      }
-      for (const item of items) {
-        const { filename, status, patch, additions, deletions, previous_filename: previousFilename } = item ?? {}
-        if (typeof filename !== 'string' || !filename || filename.length > 4096 || /[\u0000-\u001f\u007f]/u.test(filename)
-          || typeof status !== 'string' || !/^[a-z]{1,16}$/.test(status)
-          || !Number.isSafeInteger(additions) || additions < 0 || !Number.isSafeInteger(deletions) || deletions < 0
-          || paths.has(filename)) {
-          throw new ReviewRequestError(502, 'Invalid pull request files from GitHub')
-        }
-        const file = { filename, status, patch: '', additions, deletions }
-        addBytes(filename)
-        if (additions || deletions) {
-          if (typeof patch === 'string' && hasExpectedPatchCounts(file, patch)) {
-            addBytes(patch)
-            file.patch = patch
-          }
-          else {
-            missing.set(filename, { file, previousFilename })
-          }
-        }
-        paths.add(filename)
-        files.push(file)
-      }
-    }
-    if (missing.size) {
-      const patches = await fillReviewPatches(github, token, prPath, missing)
-      for (const [filename, patch] of patches) {
-        addBytes(patch)
-        missing.get(filename).file.patch = patch
-      }
-    }
-    const latest = await metadata(token, repository, number)
-    if (latest.head.sha.toLowerCase() !== head || latest.base.sha !== pr.base.sha || latest.changed_files !== pr.changed_files) {
-      throw new ReviewRequestError(409, 'Pull request changed while reading its files. Reload the pull request.')
-    }
-    return { title: pr.title.slice(0, 512), body: typeof pr.body === 'string' ? pr.body.slice(0, 4096) : '', files }
-  }
-
-  return { getHead, load }
 }
 
-function localReviewTarget(url) {
-  const path = url.pathname.slice(LOCAL_REVIEW_PREFIX.length)
-  const repository = repoFromPath(path, '')
-  if (!repository) {
-    return undefined
-  }
-  const number = path.slice(repository.length + 2)
-  const heads = url.searchParams.getAll('head')
-  const models = url.searchParams.getAll('model')
-  const [head] = heads
-  const [model = DEFAULT_REVIEW_MODEL] = models
-  if (path !== '/' + repository + '/' + number || !/^[1-9][0-9]{0,9}$/.test(number)
-    || heads.length !== 1 || models.length > 1 || url.searchParams.size !== heads.length + models.length
-    || !SHA.test(head ?? '')) {
-    throw new ReviewRequestError(400, 'A pull request number and exact head SHA are required')
-  }
-  if (!isReviewModelId(model)) {
-    throw new ReviewRequestError(400, '请选择有效的本地审查模型。')
-  }
-  return { repository, number: Number(number), head: head.toLowerCase(), model }
-}
-
-export function createTeamServer(credentials, { httpFetch = fetch, now = Date.now, reviewEngine } = {}) {
+export function createTeamServer(credentials, { httpFetch = fetch, now = Date.now, aiRuntime, modelCatalog } = {}) {
   const github = githubClient(credentials, httpFetch, now)
-  const reviewSource = createReviewSource(github)
   const flows = new Map()
   const sessions = new Map()
+  const savedAnalyses = new Map()
+  let activeAnalysis
+  let savedAnalysisBytes = 0
   const randomId = () => randomBytes(32).toString('base64url')
   const loginCookie = request => authenticatedId(credentials.sessionSecret, LOGIN_COOKIE, cookieValue(request, LOGIN_COOKIE))
   const sessionCookie = request => authenticatedId(credentials.sessionSecret, SESSION_COOKIE, cookieValue(request, SESSION_COOKIE))
@@ -673,6 +565,10 @@ export function createTeamServer(credentials, { httpFetch = fetch, now = Date.no
   const cleanup = setInterval(() => {
     purgeExpired(flows)
     purgeExpired(sessions)
+    for (const [key, saved] of savedAnalyses) {
+      if (saved.expires <= now())
+        deleteAnalysis(key)
+    }
   }, 60_000).unref()
 
   async function getSession(request) {
@@ -796,61 +692,151 @@ export function createTeamServer(credentials, { httpFetch = fetch, now = Date.no
     response.end(body)
   }
 
-  async function serveLocalReview(request, response, url, session) {
-    let target
-    try {
-      const repository = repoFromPath(url.pathname, LOCAL_REVIEW_PREFIX)
-      if (!repository || !session.repositories.includes(repository)) {
-        sendJSON(response, 404, { message: 'Pull request unavailable' })
-        return
-      }
-      target = localReviewTarget(url)
-      if (request.method === 'POST') {
-        if (request.headers.origin !== ORIGIN) {
-          sendJSON(response, 403, { message: 'Invalid request origin' })
-          return
-        }
-        if (request.headers['transfer-encoding'] || (request.headers['content-length'] ?? '0') !== '0') {
-          sendJSON(response, 400, { message: 'Local review does not accept a request body' })
-          return
-        }
-      }
-      if (!reviewEngine) {
-        throw new ReviewRequestError(503, 'Local review is unavailable')
-      }
-      const cached = request.method === 'GET' ? await reviewEngine.get(target) : undefined
-      if (cached?.status === 'running') {
-        sendJSON(response, 200, { ...cached, model: target.model })
-        return
-      }
-      if (await reviewSource.getHead(target.repository, target.number) !== target.head) {
-        throw new ReviewRequestError(409, 'Pull request head changed. Reload the pull request.')
-      }
-      const state = cached ?? await reviewEngine.start(target, () => reviewSource.load(target))
-      sendJSON(response, 200, { ...state, model: target.model })
-    }
-    catch (error) {
-      const staticMessages = {
-        422: '所选本地模型当前不可用。请刷新列表并重新选择。',
-        429: 'Local review is busy. Try again shortly.',
-      }
-      const status = error instanceof ReviewRequestError || Object.hasOwn(staticMessages, error?.status) ? error.status : 502
-      const message = error instanceof ReviewRequestError ? error.message : staticMessages[status] ?? 'Local review is unavailable'
-      sendJSON(response, status, target ? { status: 'failed', head: target.head, model: target.model, error: message } : { message })
+  function deleteAnalysis(key) {
+    const saved = savedAnalyses.get(key)
+    if (saved) {
+      savedAnalysisBytes -= saved.bytes
+      savedAnalyses.delete(key)
     }
   }
 
-  async function serveLocalReviewModels(response, url) {
+  function saveAnalysis(key, base, result) {
+    let body = JSON.stringify(result)
+    let bytes = Buffer.byteLength(body)
+    if (bytes > MAX_ANALYSIS_RESULT_BYTES) {
+      body = JSON.stringify({ state: 'failed', error: 'The AI analysis result is too large' })
+      bytes = Buffer.byteLength(body)
+    }
+    const saved = { body, bytes, base, expires: now() + ANALYSIS_TTL }
+    savedAnalyses.set(key, saved)
+    savedAnalysisBytes += bytes
+    while (savedAnalyses.size > ANALYSIS_CACHE_ENTRIES || savedAnalysisBytes > ANALYSIS_CACHE_BYTES) {
+      deleteAnalysis(savedAnalyses.keys().next().value)
+    }
+  }
+
+  async function runAnalysis(key, target, token, selection, signal) {
+    const [owner, repo] = target.repository.split('/')
+    try {
+      const { result, transcript } = await aiRuntime.runNativeAnalysis({
+        owner,
+        repo,
+        number: target.number,
+        head: target.head,
+        locale: target.locale,
+        modelId: selection.rawModel,
+        baseURL: selection.config.url,
+        apiKey: selection.config.apiKey,
+        githubRequest: createAnalysisGithubRequest(github, token, target, signal),
+        signal,
+      })
+      await loadAnalysisHead(github, token, target, signal)
+      saveAnalysis(key, target.base, { state: 'completed', result, transcript })
+    }
+    catch (error) {
+      // Provider or GitHub errors can include credentials, source code, or model output.
+      const message = error instanceof AnalysisRequestError && error.status === 409
+        ? error.message
+        : 'AI analysis failed. Try again.'
+      saveAnalysis(key, undefined, { state: 'failed', error: message })
+    }
+    finally {
+      activeAnalysis = undefined
+    }
+  }
+
+  async function serveAnalysis(request, response, url, session) {
+    const repository = repoFromPath(url.pathname, AI_ANALYSIS_PREFIX)
+    if (!repository || !session.repositories.includes(repository)) {
+      sendJSON(response, 404, { message: 'Pull request unavailable' })
+      return
+    }
+    try {
+      if (!aiRuntime || !modelCatalog)
+        throw new AnalysisRequestError(503, 'AI analysis is unavailable')
+      const target = analysisTarget(url, repository, aiRuntime.isLocale)
+      const isStart = request.method === 'POST'
+      if (isStart && request.headers.origin !== ORIGIN)
+        throw new AnalysisRequestError(403, 'Invalid request origin')
+      if (isStart && (request.headers['transfer-encoding'] || (request.headers['content-length'] ?? '0') !== '0'))
+        throw new AnalysisRequestError(400, 'AI analysis does not accept a request body')
+
+      const key = JSON.stringify([repository, target.number, target.head, target.model, target.locale])
+      const running = () => sendJSON(response, 202, { state: 'running' })
+      if (activeAnalysis?.key === key) {
+        running()
+        return
+      }
+      if (savedAnalyses.get(key)?.expires <= now())
+        deleteAnalysis(key)
+      const cached = savedAnalyses.get(key)
+      if (!isStart && !cached) {
+        sendJSON(response, 404, { state: 'idle' })
+        return
+      }
+      if (!isStart && !cached.base) {
+        sendJSONText(response, 200, cached.body)
+        return
+      }
+
+      const token = await github.tokenForRepository(repository)
+      const { base } = await loadAnalysisHead(github, token, target)
+      if (!isStart && cached?.base === base) {
+        sendJSONText(response, 200, cached.body)
+        return
+      }
+      if (!isStart) {
+        sendJSON(response, 404, { state: 'idle' })
+        return
+      }
+      if (activeAnalysis?.key === key) {
+        running()
+        return
+      }
+      if (activeAnalysis)
+        throw new AnalysisRequestError(429, 'Another AI analysis is running. Try again shortly.')
+
+      const selection = await modelCatalog.select(target.model)
+      if (activeAnalysis?.key === key) {
+        running()
+        return
+      }
+      if (activeAnalysis)
+        throw new AnalysisRequestError(429, 'Another AI analysis is running. Try again shortly.')
+      const latest = savedAnalyses.get(key)
+      // A concurrent start may have completed while this request was validating its model.
+      if (latest !== cached && latest?.base === base && latest.expires > now()) {
+        sendJSONText(response, 200, latest.body)
+        return
+      }
+
+      deleteAnalysis(key)
+      const controller = new AbortController()
+      activeAnalysis = { key, controller }
+      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(ANALYSIS_TIMEOUT)])
+      void runAnalysis(key, { ...target, base }, token, selection, signal)
+      running()
+    }
+    catch (error) {
+      const status = error instanceof AnalysisRequestError ? error.status : error?.status === 422 ? 422 : 502
+      const message = error instanceof AnalysisRequestError
+        ? error.message
+        : status === 422 ? 'The selected model is unavailable' : 'AI analysis is unavailable'
+      sendJSON(response, status, { state: 'failed', error: message })
+    }
+  }
+
+  async function serveAnalysisModels(response, url) {
     if (url.searchParams.size) {
       sendJSON(response, 400, { message: '模型列表接口不接受查询参数。' })
       return
     }
-    if (!reviewEngine) {
-      sendJSON(response, 503, { message: '本地审查暂不可用。' })
+    if (!modelCatalog || !aiRuntime) {
+      sendJSON(response, 503, { message: 'AI 分析暂不可用。' })
       return
     }
     try {
-      const { models, defaultModel } = await reviewEngine.getModels()
+      const { models, defaultModel } = await modelCatalog.getModels()
       const publicModels = models
         .filter(item => (item?.source === 'lm' || item?.source === 'cliproxy') && isReviewModelId(item.id))
         .map(({ id, source }) => ({ id, source }))
@@ -881,10 +867,10 @@ export function createTeamServer(credentials, { httpFetch = fetch, now = Date.no
         logOut(request, response)
         return
       }
-      const localReviewModels = url.pathname === LOCAL_REVIEW_MODELS
-      const localReview = url.pathname.startsWith(LOCAL_REVIEW_PREFIX + '/') && !localReviewModels
-      if (request.method !== 'GET' && !(localReview && request.method === 'POST')) {
-        response.setHeader('Allow', localReview ? 'GET, POST' : url.pathname === '/auth/logout' ? 'POST' : 'GET')
+      const analysisModels = url.pathname === AI_MODELS
+      const analysis = url.pathname.startsWith(AI_ANALYSIS_PREFIX + '/')
+      if (request.method !== 'GET' && !(analysis && request.method === 'POST')) {
+        response.setHeader('Allow', analysis ? 'GET, POST' : url.pathname === '/auth/logout' ? 'POST' : 'GET')
         sendJSON(response, 405, { message: 'Method not allowed' })
         return
       }
@@ -901,7 +887,7 @@ export function createTeamServer(credentials, { httpFetch = fetch, now = Date.no
         return
       }
       const identity = url.pathname === '/api/session' || url.pathname === '/api/github/user'
-      if (!identity && !localReview && !localReviewModels && !url.pathname.startsWith('/api/github/')) {
+      if (!identity && !analysis && !analysisModels && !url.pathname.startsWith('/api/github/')) {
         sendJSON(response, 404, { message: 'Not found' })
         return
       }
@@ -915,12 +901,12 @@ export function createTeamServer(credentials, { httpFetch = fetch, now = Date.no
         sendJSON(response, 200, data)
         return
       }
-      if (localReview) {
-        await serveLocalReview(request, response, url, session)
+      if (analysis) {
+        await serveAnalysis(request, response, url, session)
         return
       }
-      if (localReviewModels) {
-        await serveLocalReviewModels(response, url)
+      if (analysisModels) {
+        await serveAnalysisModels(response, url)
         return
       }
       const query = clientRequest(url, request.headers.accept)
@@ -948,7 +934,10 @@ export function createTeamServer(credentials, { httpFetch = fetch, now = Date.no
       }
     }
   })
-  server.on('close', () => clearInterval(cleanup))
+  server.on('close', () => {
+    clearInterval(cleanup)
+    activeAnalysis?.controller.abort()
+  })
   return server
 }
 
@@ -956,53 +945,21 @@ export function verifyApp(credentials, { httpFetch = fetch, now = Date.now } = {
   return githubClient(credentials, httpFetch, now).checkInstallation()
 }
 
-async function runReviewOnce(credentials, reviewEngine, repository, number, model, expectedHead) {
-  const source = createReviewSource(githubClient(credentials, fetch, Date.now))
-  const head = await source.getHead(repository, number)
-  if (expectedHead && head !== expectedHead.toLowerCase()) {
-    throw new ReviewRequestError(409, 'Pull request head does not match the expected SHA')
-  }
-  const target = { repository, number, head, model }
-  const started = await reviewEngine.start(target, () => source.load(target))
-  const result = started.status === 'running' ? await reviewEngine.wait(target) : started
-  if (result.status === 'completed' && await source.getHead(repository, number) !== head) {
-    throw new ReviewRequestError(409, 'Pull request head changed during review')
-  }
-  const { status, error, reviewedFiles, skippedFiles, reviewedChunks, reviewedChangedLines } = result
-  process.stdout.write(JSON.stringify({
-    status, head, model, count: result.findings?.length ?? 0, reviewedFiles, skippedFiles, reviewedChunks, reviewedChangedLines, error,
-  }) + '\n')
-  if (result.status !== 'completed') {
-    process.exitCode = 1
-  }
-}
-
 async function main() {
   const credentialsDirectory = process.env.CREDENTIALS_DIRECTORY
   const credentials = await loadCredentials(credentialsDirectory)
   const args = process.argv.slice(2)
-  const [command, repository, number, model = DEFAULT_REVIEW_MODEL, expectedHead] = args
-  if (args.length === 1 && command === '--check-app') {
+  if (args.length === 1 && args[0] === '--check-app') {
     const result = await verifyApp(credentials)
     process.stdout.write(JSON.stringify(result) + '\n')
     return
   }
-  const isOneShot = args.length >= 3 && args.length <= 5 && command === '--review-pr' && REPOSITORIES.has(repository)
-    && /^[1-9][0-9]{0,9}$/.test(number) && isReviewModelId(model) && (expectedHead === undefined || SHA.test(expectedHead))
-  if (args.length && !isOneShot) {
-    throw new ServiceError('Usage: node server.mjs [--check-app | --review-pr <owner/repo> <PR number> [model [expected head SHA]]]')
-  }
-  const stateDirectory = process.env.STATE_DIRECTORY
+  if (args.length)
+    throw new ServiceError('Usage: node server.mjs [--check-app]')
+
   const cliproxyApiKey = await loadCliProxyApiKey(credentialsDirectory)
-  const reviewEngine = stateDirectory ? createReviewEngine({ stateDirectory, cliproxyApiKey }) : undefined
-  if (isOneShot) {
-    if (!reviewEngine) {
-      throw new ServiceError('Set STATE_DIRECTORY to the private local review state directory')
-    }
-    await runReviewOnce(credentials, reviewEngine, repository, Number(number), model, expectedHead)
-    return
-  }
-  const server = createTeamServer(credentials, { reviewEngine })
+  const aiRuntime = await import('./native-ai-runtime.mjs')
+  const server = createTeamServer(credentials, { aiRuntime, modelCatalog: createModelCatalog({ cliproxyApiKey }) })
   server.listen(18783, '127.0.0.1', () => process.stdout.write('pulls.review team API listening on 127.0.0.1:18783\n'))
 }
 

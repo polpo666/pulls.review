@@ -1,9 +1,11 @@
 # Team deployment
 
-The team web build uses GitHub App sign-in and limits access to the private repositories configured on the server. This branch also includes the custom Local Review panel and its server-side review engine.
+The team SPA uses GitHub App sign-in and restricts access to the private repositories configured on the server. The API runs the upstream AI analysis with server-managed models. The browser sends the selected PR, head and model to the team API and displays the original summary and file groups.
 
 1. Configure the site origin and allowed repository names and numeric IDs in `server.mjs`. Mirror the repository names in `packages/app/src/team/repository.ts`.
-2. Set the local and optional CLIProxy model service URLs in `review-engine.mjs`. Keep model and GitHub credentials on the server. The systemd unit names the files it loads from `/etc/pulls-review-team/`.
-3. Build the SPA with `pnpm -F @pulls.review/app run build:team`. Serve `packages/app/dist-team` behind the Nginx example, with `server.mjs` listening on loopback. Configure your TLS paths and GitHub App callback accordingly.
+2. Set the local and optional CLIProxy model service URLs in `ai-models.mjs`. The systemd unit names the credentials it loads from `/etc/pulls-review-team/`. Set the App callback to the site's `/auth/callback`.
+3. Install the workspace dependencies and build the SPA with `pnpm -F @pulls.review/app run build:team`.
+4. On Node.js 24, build the model runtime with `node deploy/team/build-native-ai.mjs . /path/to/release/native-ai-runtime.mjs`. Place `server.mjs` and `ai-models.mjs` next to the generated module.
+5. Serve `packages/app/dist-team` using the included Nginx example. Set the site's TLS and root paths, and point the systemd service at the release directory.
 
-Run the backend tests with `node --test deploy/team/*.test.mjs`.
+Run backend tests with `node --test deploy/team/*.test.mjs`.

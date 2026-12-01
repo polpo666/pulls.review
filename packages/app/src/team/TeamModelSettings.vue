@@ -18,10 +18,10 @@ onMounted(() => load())
   <div>
     <h3 class="m-0 flex items-center gap-1 text-sm color-base font-medium">
       <span class="i-ph:sparkle-duotone text-lg" aria-hidden="true" />
-      {{ isChinese ? '团队审查模型' : 'Team review models' }}
+      {{ isChinese ? '团队 AI 分析模型' : 'Team AI analysis models' }}
     </h3>
     <p class="mb-0 mt-1 text-sm color-faint">
-      {{ isChinese ? '默认使用本地模型。选择 CLIProxy 后，审查输入会经 CLIProxy 发往它配置的上游。' : 'Reviews use a local model by default. Selecting CLIProxy sends review input through CLIProxy to its configured upstream.' }}
+      {{ isChinese ? '默认使用本地模型。选择 CLIProxy 后，分析输入会经 CLIProxy 发往它配置的上游。' : 'Analysis uses a local model by default. Selecting CLIProxy sends analysis input through CLIProxy to its configured upstream.' }}
     </p>
   </div>
   <FormField :label="$t('settings.llm.model')">

@@ -152,7 +152,7 @@ describe('discovery', () => {
 
     expect(store.analyzeMode).toBe('llm')
     expect(store.grouped).toMatchObject({ overallSummary: 'Shared summary', sharedBy: 'antfu' })
-    expect(store.llm!.chat.available).toBe(false)
+    expect(store.llm!.chat?.available).toBe(false)
     expect(store.shared!.candidates).toEqual([])
     const entry = await cache.diffs.get(CACHE_KEY)
     expect(entry!.analyzedBy.llm?.sharedBy).toBe('antfu')

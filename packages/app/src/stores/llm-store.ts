@@ -2,7 +2,7 @@ import type { AgentMessage } from '@earendil-works/pi-agent-core'
 import type { CacheRepositories, LlmSession } from '@pulls.review/core/cache'
 import type { DiffsPayload, GroupedResult } from '@pulls.review/core/types'
 import type { Ref } from 'vue'
-import type { LlmRunner } from '../analyze/llm-runner'
+import type { LlmRestoreOptions, LlmRunner } from '../analyze/llm-runner'
 import type { DiffsStoreLlm, LlmProgress } from './types'
 import { computed, reactive, ref, shallowRef } from 'vue'
 import { useLlmChat } from '../composables/useLlmChat'
@@ -28,7 +28,7 @@ export interface LlmStoreOptions {
  * follow-up chat. Only ever loaded by `createDiffsStore` via `import()` behind
  * `import.meta.env.PR_LLM`, so a build with the flag off ships none of it.
  */
-export function createLlmStore(opts: LlmStoreOptions): DiffsStoreLlm {
+export function createLlmStore(opts: LlmStoreOptions): DiffsStoreLlm & { restore: (enabled: boolean) => Promise<void> } {
   const isAnalyzing = ref(false)
   const progress = ref<LlmProgress>()
   const transcript = shallowRef<AgentMessage[]>([])
@@ -46,55 +46,94 @@ export function createLlmStore(opts: LlmStoreOptions): DiffsStoreLlm {
   async function setResult(result: GroupedResult) {
     opts.setResult(result)
     const key = opts.getCacheKey()
-    if (key)
+    if (key && !opts.runner.restore)
       await opts.cache.diffs.setAnalyzedResult(key, 'llm', result)
   }
 
-  const chat = useLlmChat({
-    runner: opts.runner,
-    diff: opts.diff,
-    session: opts.session,
-    onSessionChange: setSession,
-    onGroupingUpdate: setResult,
-  })
+  const { runner } = opts
+  const chat = runner.chat
+    ? useLlmChat({
+        runner: { chat: runner.chat },
+        diff: opts.diff,
+        session: opts.session,
+        onSessionChange: setSession,
+        onGroupingUpdate: setResult,
+      })
+    : undefined
 
-  async function reanalyze() {
+  async function run(kind: 'restore' | 'start') {
     const currentDiff = opts.diff.value
-    if (!currentDiff)
+    const analyze = kind === 'start' ? runner.analyze : runner.restore?.analyze
+    if (!currentDiff || !analyze)
       return
-    chat.stop()
+    abort()
     error.value = undefined
     transcript.value = []
-    isAnalyzing.value = true
+    isAnalyzing.value = kind === 'start'
     const controller = new AbortController()
     abortController = controller
     try {
-      const { result, transcript: messages, agent } = await opts.runner.analyze(currentDiff, {
-        onProgress: next => progress.value = { step: next.step, message: describeProgress(next) },
-        onTranscript: next => transcript.value = next,
+      const options: LlmRestoreOptions = {
+        onPending: () => {
+          if (!controller.signal.aborted)
+            isAnalyzing.value = true
+        },
+        onProgress: (next) => {
+          if (controller.signal.aborted)
+            return
+          isAnalyzing.value = true
+          progress.value = { step: next.step, message: describeProgress(next) }
+        },
+        onTranscript: (next) => {
+          if (!controller.signal.aborted)
+            transcript.value = next
+        },
         signal: controller.signal,
-      })
+      }
+      const completed = await analyze(currentDiff, options)
+      if (!completed || controller.signal.aborted)
+        return
+      const { result, transcript: messages, agent } = completed
+      await setResult(result)
       if (controller.signal.aborted)
         return
-      await setResult(result)
-      await setSession({ messages, chatStartIndex: messages.length, agent })
+      if (chat)
+        await setSession({ messages, chatStartIndex: messages.length, agent })
     }
     catch (err) {
       if (!controller.signal.aborted)
         error.value = localizeError(err)
     }
     finally {
-      if (abortController === controller)
+      if (abortController === controller) {
         abortController = undefined
-      progress.value = undefined
-      isAnalyzing.value = false
+        progress.value = undefined
+        isAnalyzing.value = false
+      }
+      if (kind === 'start' && !controller.signal.aborted)
+        await opts.showLlmResult()
     }
-    await opts.showLlmResult()
+  }
+
+  async function reanalyze() {
+    if (!isAnalyzing.value)
+      await run('start')
+  }
+
+  function restore(enabled: boolean) {
+    if (enabled)
+      return run('restore')
+    abort()
+    error.value = undefined
+    return Promise.resolve()
   }
 
   function abort() {
-    chat.stop()
+    chat?.stop()
     abortController?.abort()
+    abortController = undefined
+    isAnalyzing.value = false
+    progress.value = undefined
   }
 
   return reactive({
@@ -104,7 +143,9 @@ export function createLlmStore(opts: LlmStoreOptions): DiffsStoreLlm {
     transcript,
     error,
     reanalyze,
-    chat: reactive(chat),
+    restore,
+    canAbort: runner.canAbort,
+    chat: chat && reactive(chat),
     abort,
-  }) as DiffsStoreLlm
+  }) as DiffsStoreLlm & { restore: typeof restore }
 }

@@ -5,7 +5,7 @@ import type { DiffsStore } from '../../stores/types'
 import ActionIconButton from '@antfu/design/components/Action/ActionIconButton.vue'
 import ActionToggleGroup from '@antfu/design/components/Action/ActionToggleGroup.vue'
 import { ACTIONS_BOT_LOGIN } from '@pulls.review/core/github'
-import { computed } from 'vue'
+import { computed, defineAsyncComponent } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink } from 'vue-router'
 import { parentForRef } from '../../source-routes'
@@ -46,6 +46,9 @@ const groups = computed(() => props.store.groups)
 // The embedded view keys off the compile-time `PR_EMBED` flag instead of a runtime flag
 // threaded down from the store.
 const isEmbedded = import.meta.env.PR_EMBED
+const LocalReviewButton = import.meta.env.PR_TEAM
+  ? defineAsyncComponent(() => import('../../team/LocalReviewButton.vue'))
+  : undefined
 
 const aiResult = computed(() => props.store.aiResult)
 const analyzeOptions = computed(() => [
@@ -113,6 +116,14 @@ function scrollToGroup(key: string) {
           />
         </div>
 
+        <LocalReviewButton
+          v-if="LocalReviewButton && meta.ref.kind === 'github-pr' && meta.head?.sha"
+          :owner="meta.ref.owner"
+          :repository="meta.ref.repo"
+          :number="meta.ref.number"
+          :head="meta.head.sha"
+          @refresh="store.refresh()"
+        />
         <DiffReviewThreadsToggle
           v-if="reviews"
           :show-threads="reviews.showThreads"

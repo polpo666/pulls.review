@@ -36,6 +36,25 @@ describe('createGithubClient', () => {
     ])
   })
 
+  it('uses the configured transport without reading or forwarding a browser token', async () => {
+    const fetchMock = vi.fn(async () => json({}))
+    vi.stubGlobal('fetch', fetchMock)
+    const githubToken = vi.fn(async () => 'browser-token')
+    const githubRequest = vi.fn(async (_path: string, _init: RequestInit) => json({}))
+    const client = createGithubClient({ githubToken, githubRequest })
+
+    await client.request('/repos/o/r/pulls/1', { accept: 'application/vnd.github.diff' })
+
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(githubToken).not.toHaveBeenCalled()
+    const [[path, init]] = githubRequest.mock.calls
+    expect(path).toBe('/repos/o/r/pulls/1')
+    expect(init.method).toBe('GET')
+    const headers = new Headers(init.headers)
+    expect(headers.get('Accept')).toBe('application/vnd.github.diff')
+    expect(headers.has('Authorization')).toBe(false)
+  })
+
   it('surfaces GitHub\'s own error message with the status', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => json({ message: 'Resource not accessible' }, 403)))
 

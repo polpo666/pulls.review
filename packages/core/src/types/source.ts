@@ -48,6 +48,8 @@ export function isListed(ref: SourceRef): boolean {
 /** Secrets a source may need, read on every use so a token saved later applies at once. */
 export interface Credentials {
   githubToken: () => Promise<string | undefined>
+  /** An alternative GitHub transport that does not expose a token to its caller. */
+  githubRequest?: (path: string, options: RequestInit) => Promise<Response>
 }
 
 export function staticCredentials(githubToken?: string): Credentials {

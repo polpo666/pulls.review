@@ -29,9 +29,9 @@ export interface GithubClient {
   graphql: <T>(query: string, variables: Record<string, string | number | null>) => Promise<T>
 }
 
-/** Without credentials every request is anonymous. The token is read per request, never captured. */
+/** The default transport reads credentials per request; a custom transport owns authentication. */
 export function createGithubClient(credentials?: Credentials): GithubClient {
-  const token = async () => credentials?.githubToken()
+  const token = async () => credentials?.githubRequest ? undefined : credentials?.githubToken()
 
   async function request(path: string, options: GithubRequestOptions = {}): Promise<Response> {
     const auth = await token()
@@ -44,11 +44,14 @@ export function createGithubClient(credentials?: Credentials): GithubClient {
     if (options.body !== undefined)
       headers['Content-Type'] = 'application/json'
     const url = `${GITHUB_API_BASE}${path}`
-    const res = await fetch(url, {
+    const init = {
       method: options.method ?? 'GET',
       headers,
       body: options.body === undefined ? undefined : JSON.stringify(options.body),
-    })
+    }
+    const res = credentials?.githubRequest
+      ? await credentials.githubRequest(path, init)
+      : await fetch(url, init)
     if (!res.ok) {
       // GitHub's own `message` (e.g. "Resource not accessible by personal access token")
       // makes a permission failure actionable instead of a bare status.

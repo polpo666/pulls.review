@@ -15,6 +15,7 @@ const props = defineProps<{
   store: PullRequestListStore
 }>()
 
+const isTeam = import.meta.env.PR_TEAM
 const query = ref('')
 // Matches the order pages arrive in, so an unfinished load never looks mis-sorted.
 const sort = ref<PullRequestSort>('recently-updated')
@@ -59,7 +60,7 @@ const isSearching = computed(() => query.value.trim() !== '' && props.store.hasM
               </ActionButton>
             </template>
           </FeedbackEmptyState>
-          <GithubTokenRecovery class="mxa max-w-200 border border-base border-rounded p4" @saved="store.load()" />
+          <GithubTokenRecovery v-if="!isTeam" class="mxa max-w-200 border border-base border-rounded p4" @saved="store.load()" />
         </div>
       </template>
 

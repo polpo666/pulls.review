@@ -2,6 +2,7 @@
 node_modules
 *.log
 dist
+dist-team
 .env
 .idea/
 packages/app/public/assets/fonts

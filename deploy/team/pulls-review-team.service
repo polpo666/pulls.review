@@ -1,0 +1,25 @@
+[Unit]
+Description=Pulls Review team access
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+LoadCredential=github-app.json:/etc/pulls-review-team/github-app.json
+LoadCredential=session-secret:/etc/pulls-review-team/session-secret
+LoadCredential=cliproxy-api-key:/etc/pulls-review-team/cliproxy-api-key
+ExecStart=/opt/pulls-review-team/bin/node --preserve-symlinks-main /opt/pulls-review-team/current/server.mjs
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+StateDirectory=pulls-review-team
+StateDirectoryMode=0700
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

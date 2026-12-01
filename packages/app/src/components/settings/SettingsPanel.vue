@@ -5,7 +5,7 @@ import type { StoredGithubTokenMeta } from '../../composables/useGithubTokenMeta
 import type { SettingsTab } from '../../state/settingsModal'
 import { resolveModel } from '@pulls.review/core/analyze'
 import { TabsContent, TabsIndicator, TabsList, TabsRoot, TabsTrigger } from 'reka-ui'
-import { computed } from 'vue'
+import { computed, defineAsyncComponent } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AutoFetchFullFileSettingsSection from './AutoFetchFullFileSettingsSection.vue'
 import AutoRefreshSettingsSection from './AutoRefreshSettingsSection.vue'
@@ -34,7 +34,12 @@ defineEmits<{
 
 const tab = defineModel<SettingsTab>('tab', { default: 'appearance' })
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
+const isTeam = import.meta.env.PR_TEAM
+const isChinese = computed(() => locale.value.startsWith('zh'))
+const TeamModelSettings = import.meta.env.PR_TEAM
+  ? defineAsyncComponent(() => import('../../team/TeamModelSettings.vue'))
+  : undefined
 
 /** The AI tab is "set up" with a key for the selected provider, or a local agent chosen. */
 const llmSetup = computed(() => resolveModel(props.llmSettings) !== undefined || (props.llmSettings.provider === 'local-agent' && !!props.llmSettings.agent))
@@ -43,8 +48,8 @@ const llmSetup = computed(() => resolveModel(props.llmSettings) !== undefined ||
 const tabs = computed(() => [
   { value: 'appearance', label: t('settings.tabs.appearance'), icon: 'i-ph:paint-brush-duotone' },
   { value: 'behavior', label: t('settings.tabs.behavior'), icon: 'i-ph:sliders-duotone' },
-  { value: 'github', label: t('settings.tabs.github'), icon: 'i-ph:github-logo-duotone', attention: !props.githubTokenSet },
-  { value: 'ai', label: t('settings.tabs.ai'), icon: 'i-ph:sparkle-duotone', attention: !llmSetup.value },
+  { value: 'github', label: t('settings.tabs.github'), icon: 'i-ph:github-logo-duotone', attention: !isTeam && !props.githubTokenSet },
+  { value: 'ai', label: t('settings.tabs.ai'), icon: 'i-ph:sparkle-duotone', attention: !isTeam && !llmSetup.value },
 ] satisfies { value: SettingsTab, label: string, icon: string, attention?: boolean }[])
 </script>
 
@@ -83,7 +88,17 @@ const tabs = computed(() => [
     </TabsContent>
 
     <TabsContent value="github" class="flex flex-col gap-4 p4 outline-none data-[state=inactive]:hidden">
+      <div v-if="isTeam">
+        <h3 class="m-0 flex items-center gap-1 text-sm color-base font-medium">
+          <span class="i-carbon-logo-github text-lg" aria-hidden="true" />
+          {{ isChinese ? '团队 GitHub 登录' : 'Team GitHub sign-in' }}
+        </h3>
+        <p class="mb-0 mt-1 text-sm color-faint">
+          {{ isChinese ? '你可以访问团队已接入且你的 GitHub 账号有权限的仓库。' : 'You can access the repositories connected to the team that your GitHub account can read.' }}
+        </p>
+      </div>
       <GithubTokenSettings
+        v-else
         :token-set="githubTokenSet"
         :meta="githubTokenMeta"
         :busy="githubTokenBusy"
@@ -93,7 +108,9 @@ const tabs = computed(() => [
     </TabsContent>
 
     <TabsContent value="ai" class="flex flex-col gap-4 p4 outline-none data-[state=inactive]:hidden">
+      <TeamModelSettings v-if="TeamModelSettings" />
       <LlmSettingsSection
+        v-else
         :llm-settings="llmSettings"
         :models="models"
         :models-loading="modelsLoading"

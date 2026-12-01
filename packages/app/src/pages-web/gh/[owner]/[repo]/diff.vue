@@ -21,13 +21,20 @@ const { cache, credentials, llm } = useAppContext()
 // Read once: `App.vue` keys the routed page by path, so another diff mounts a fresh page and store.
 const ref = props.sourceRef
 
+function sourceFor(sourceRef: RoutableRef) {
+  const source = createGithubSource(sourceRef, credentials, { tokenMeta: resolveStoredTokenMeta })
+  return import.meta.env.PR_TEAM
+    ? { ...source, auth: undefined, sharing: undefined }
+    : source
+}
+
 // `?from=<login>` deep-links a shared analysis (see plans/07); read once, never rewritten.
 const from = typeof route.query.from === 'string' ? route.query.from : undefined
 
-const parent = createDiffsStore(createGithubSource(ref, credentials, { tokenMeta: resolveStoredTokenMeta }), { cache, llm, from })
+const parent = createDiffsStore(sourceFor(ref), { cache, llm, from })
 const { store, commitNav, selected } = useCommitView(
   parent,
-  sha => createGithubSource({ kind: 'github-commit', owner: ref.owner, repo: ref.repo, sha }, credentials, { tokenMeta: resolveStoredTokenMeta }),
+  sha => sourceFor({ kind: 'github-commit', owner: ref.owner, repo: ref.repo, sha }),
   { cache, llm },
 )
 

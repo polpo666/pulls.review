@@ -10,6 +10,7 @@
   "scripts": {
     "build": "pnpm run build:embed && vite build",
     "build:embed": "vite build --config vite.config.embed.ts",
+    "build:team": "vite build --mode team",
     "dev": "vite",
     "play:embed": "pnpm run build:embed && vite --open /playgrounds/embed/",
     "preview": "vite preview",

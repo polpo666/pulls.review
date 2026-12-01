@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import ActionIconButton from '@antfu/design/components/Action/ActionIconButton.vue'
+import { useI18n } from 'vue-i18n'
 import { openSettings, settingsModalOpen } from '../state/settingsModal'
 import DarkToggle from './DarkToggle.vue'
 import LanguageMenu from './LanguageMenu.vue'
@@ -16,6 +17,8 @@ defineProps<{
  * `EmbedApp.ce.vue` already mounts one at the embed's root.
  */
 const isEmbedded = import.meta.env.PR_EMBED
+const isTeam = import.meta.env.PR_TEAM
+const { locale } = useI18n()
 </script>
 
 <template>
@@ -24,6 +27,9 @@ const isEmbedded = import.meta.env.PR_EMBED
     <LanguageMenu />
     <ActionIconButton icon="i-ph:gear-duotone" :label="$t('common.settings')" :tooltip="$t('common.settings')" @click="openSettings()" />
     <DarkToggle v-if="!isEmbedded" />
+    <form v-if="isTeam" method="post" action="/auth/logout">
+      <ActionIconButton type="submit" icon="i-ph:sign-out-duotone" :label="locale.startsWith('zh') ? '退出登录' : 'Sign out'" />
+    </form>
   </div>
   <SettingsModal v-if="!isEmbedded" v-model:open="settingsModalOpen" :document="document" />
 </template>

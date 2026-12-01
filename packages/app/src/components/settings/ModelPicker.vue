@@ -15,6 +15,10 @@ const props = defineProps<{
   loading?: boolean
   /** Catalog fetch failed - fall back to free-text model id entry. */
   error?: string
+  /** Restricts model selection to ids supplied by the catalog. */
+  catalogOnly?: boolean
+  /** Label before a model has been selected. */
+  placeholder?: string
 }>()
 
 const modelId = defineModel<string>({ required: true })
@@ -39,13 +43,14 @@ const filtered = computed(() => {
 /** A non-empty query that isn't an existing id can be used as a custom model id. */
 const customCandidate = computed(() => {
   const q = query.value.trim()
-  if (!q || props.models?.some(m => m.id === q))
+  if (props.catalogOnly || !q || props.models?.some(m => m.id === q))
     return undefined
   return q
 })
 
 function pick(id: string) {
-  modelId.value = id
+  if (!props.catalogOnly || props.models?.some(model => model.id === id))
+    modelId.value = id
   open.value = false
 }
 
@@ -72,7 +77,7 @@ function priceTitle(model: ModelOption): string | undefined {
 
 <template>
   <FormTextInput
-    v-if="error"
+    v-if="error && !catalogOnly"
     v-model="modelId"
     :placeholder="$t('settings.models.placeholder')"
   />
@@ -87,7 +92,7 @@ function priceTitle(model: ModelOption): string | undefined {
           {{ $t('settings.models.loading') }}
         </span>
         <span v-else class="min-w-0 flex items-center gap-2 color-base">
-          <span class="truncate">{{ current?.name ?? modelId }}</span>
+          <span class="truncate">{{ current?.name ?? (modelId || placeholder) }}</span>
           <span v-if="current && priceLabel(current)" class="shrink-0 text-xs tabular-nums op-mute" :title="priceTitle(current)">
             {{ priceLabel(current) }}
           </span>

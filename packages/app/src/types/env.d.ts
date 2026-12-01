@@ -20,6 +20,8 @@ interface ImportMetaEnv {
    * local git diff. Same truthiness-only testing rule as `PR_LLM`.
    */
   readonly PR_LOCAL: boolean
+  /** Whether GitHub reads use the same-origin team service and its session. */
+  readonly PR_TEAM: boolean
   /** Short git sha the embed bundle was built from; only defined by `vite.config.embed.ts`. */
   readonly PR_EMBED_SHA: string | undefined
 }

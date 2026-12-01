@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { LlmSettings } from '@pulls.review/core/analyze'
 import { useGithubTokenMeta } from '../../composables/useGithubTokenMeta'
 import { useLlmModels } from '../../composables/useLlmModels'
 import { settings } from '../../state/settings'
@@ -15,8 +16,14 @@ const emit = defineEmits<{
   'update:open': [open: boolean]
 }>()
 
-const githubToken = useGithubTokenMeta()
-const llmModels = useLlmModels()
+const isTeam = import.meta.env.PR_TEAM
+const githubToken = isTeam ? undefined : useGithubTokenMeta()
+const llmModels = isTeam ? undefined : useLlmModels()
+
+function updateLlmSettings(value: LlmSettings) {
+  if (!isTeam)
+    settings.value = { ...settings.value, llm: value }
+}
 </script>
 
 <template>
@@ -30,16 +37,16 @@ const llmModels = useLlmModels()
   >
     <SettingsPanel
       v-model:tab="settingsModalTab"
-      :github-token-set="!!settings.githubToken"
-      :github-token-meta="githubToken.meta.value"
-      :github-token-busy="githubToken.busy.value"
-      :github-token-error="githubToken.error.value"
+      :github-token-set="!isTeam && !!settings.githubToken"
+      :github-token-meta="githubToken?.meta.value ?? null"
+      :github-token-busy="githubToken?.busy.value"
+      :github-token-error="githubToken?.error.value"
       :llm-settings="settings.llm"
-      :models="llmModels.models.value"
-      :models-loading="llmModels.loading.value"
-      :models-error="llmModels.error.value"
-      @save-github-token="githubToken.saveToken($event)"
-      @update:llm-settings="settings = { ...settings, llm: $event }"
+      :models="llmModels?.models.value ?? null"
+      :models-loading="llmModels?.loading.value"
+      :models-error="llmModels?.error.value"
+      @save-github-token="githubToken?.saveToken($event)"
+      @update:llm-settings="updateLlmSettings"
     />
   </AppModal>
 </template>

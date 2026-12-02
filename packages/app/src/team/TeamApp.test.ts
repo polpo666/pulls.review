@@ -33,9 +33,16 @@ async function mountTeam(session: () => Response) {
 }
 
 it('opens allowlisted repositories on an identity-free LAN session', async () => {
-  const wrapper = await mountTeam(() => Response.json({ accessMode: 'lan', repositories: ['example-team/product-platform'] }))
+  const repositories = ['product-platform', 'product-international', 'product-miniapp', 'product-webapp-handoff']
+  const wrapper = await mountTeam(() => Response.json({
+    accessMode: 'lan',
+    repositories: repositories.map(repository => `example-team/${repository}`),
+  }))
   try {
-    await vi.waitFor(() => expect(wrapper.find('a[href="/gh/example-team/product-platform"]').exists()).toBe(true))
+    await vi.waitFor(() => {
+      for (const repository of repositories)
+        expect(wrapper.find(`a[href="/gh/example-team/${repository}"]`).exists()).toBe(true)
+    })
     expect(wrapper.find('a[href^="/auth/login"]').exists()).toBe(false)
     expect(wrapper.find('form[action="/auth/logout"]').exists()).toBe(false)
   }

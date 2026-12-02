@@ -15,7 +15,8 @@ const apiPrefix = '/api/github'
 const repo = '/repos/example-team/product-platform'
 const intl = '/repos/example-team/product-international'
 const weapp = '/repos/example-team/product-miniapp'
-const repos = new Map([[repo, 1000000001], [intl, 1000000002], [weapp, 1000000003]])
+const handoff = '/repos/example-team/product-webapp-handoff'
+const repos = new Map([[repo, 1000000001], [intl, 1000000002], [weapp, 1000000003], [handoff, 1000000004]])
 const repositoryNames = [...repos.keys()].map(path => path.slice('/repos/'.length))
 const pr = repo + '/pulls/1234'
 const page = '/gh/example-team/product-platform/1234'
@@ -338,7 +339,7 @@ test('scopes installation tokens per repo and honors partial access and revocati
   assert.equal((await testSite.finish(unauthorizedFlow)).headers.location, '/')
   const headers = { Cookie: await testSite.login() }
   const session = () => testSite.call('/api/session', { headers }).then(response => JSON.parse(response.body))
-  assert.deepEqual((await session()).repositories, repositoryNames.slice(0, 2))
+  assert.deepEqual((await session()).repositories, repositoryNames.filter(name => name !== 'example-team/product-miniapp'))
   assert.equal((await testSite.call(apiPrefix + weapp + '/pulls/1234', { headers })).status, 404)
   const deniedSearch = new URLSearchParams({
     q: 'repo:example-team/product-miniapp is:pr is:open', sort: 'updated', order: 'desc', per_page: '100', page: '1',
@@ -346,9 +347,14 @@ test('scopes installation tokens per repo and honors partial access and revocati
   assert.equal((await testSite.call(apiPrefix + '/search/issues?' + deniedSearch, { headers })).status, 404)
   assert.equal((await testSite.call(apiPrefix + pr, { headers })).status, 200)
   assert.equal((await testSite.call(apiPrefix + intl + '/pulls/1234', { headers })).status, 200)
-  assert.deepEqual(testSite.upstream.filter(item => item.address.endsWith('/access_tokens')).map(item => JSON.parse(item.options.body).repository_ids), [[1000000001], [1000000002]])
+  const handoffSearch = new URLSearchParams({
+    q: 'repo:example-team/product-webapp-handoff is:pr is:open', sort: 'updated', order: 'desc', per_page: '100', page: '1',
+  })
+  assert.equal((await testSite.call(apiPrefix + '/search/issues?' + handoffSearch, { headers })).status, 200)
+  assert.equal((await testSite.call(apiPrefix + handoff + '/pulls/1234', { headers })).status, 200)
+  assert.deepEqual(testSite.upstream.filter(item => item.address.endsWith('/access_tokens')).map(item => JSON.parse(item.options.body).repository_ids), [[1000000001], [1000000002], [1000000004]])
   testSite.revoke(intl)
-  assert.deepEqual((await session()).repositories, repositoryNames.slice(0, 1))
+  assert.deepEqual((await session()).repositories, ['example-team/product-platform', 'example-team/product-webapp-handoff'])
   assert.equal((await testSite.call(apiPrefix + intl + '/pulls/1234', { headers })).status, 404)
   assert.equal((await testSite.call(apiPrefix + pr, { headers })).status, 200)
 })
@@ -402,7 +408,7 @@ test('logout verifies the Origin and revokes the server session', async t => {
   assert.equal((await call('/api/session', { headers })).status, 401)
 })
 
-function appCheckFixture({ anonymousStatus = 404, properties = {} } = {}) {
+function appCheckFixture({ anonymousStatus = 404, properties = {}, inventory = repos } = {}) {
   const calls = []
   const now = 1_800_000_000_000
   const json = (value, status = 200) => new Response(JSON.stringify(value), { status })
@@ -443,9 +449,10 @@ function appCheckFixture({ anonymousStatus = 404, properties = {} } = {}) {
         }
         if (url.pathname === '/installation/repositories') {
           assert.equal(auth, 'Bearer ghs_42_repoall.jwt.signature')
+          assert.equal(url.searchParams.get('per_page'), '5')
           return json({
-            total_count: repos.size,
-            repositories: [...repos].map(([path, id]) => ({ full_name: path.slice('/repos/'.length), id, private: true })),
+            total_count: inventory.size,
+            repositories: [...inventory].map(([path, id]) => ({ full_name: path.slice('/repos/'.length), id, private: true })),
           })
         }
         if (url.pathname === pr) {
@@ -467,6 +474,16 @@ test('verifies an App whose metadata omits visibility using anonymous lookup', a
   assert.deepEqual(result.repositories, repositoryNames)
   assert.equal(calls[1], '/apps/team-review-check')
   assert.equal(calls.at(-1), pr)
+  assert.ok(calls.includes(handoff + '/pulls'))
+})
+
+test('requires an App installation inventory with exactly the four approved repository IDs', async () => {
+  const previousInventory = new Map([...repos].filter(([path]) => path !== handoff))
+  const wrongId = new Map(repos).set(handoff, 42)
+  const extraRepository = new Map(repos).set('/repos/example-team/extra', 43)
+  for (const inventory of [previousInventory, wrongId, extraRepository]) {
+    await assert.rejects(appCheckFixture({ inventory }).run(), /Install the GitHub App only on the approved private/)
+  }
 })
 
 test('rejects an anonymously visible App when metadata omits visibility', async () => {

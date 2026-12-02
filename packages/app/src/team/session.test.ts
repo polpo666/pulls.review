@@ -14,16 +14,16 @@ describe('team repository access', () => {
   })
 
   it('accepts allowlisted LAN access without a viewer identity', () => {
-    expect(parseTeamSession({ accessMode: 'lan', repositories: ['example-team/product-platform'] })).toEqual({
+    expect(parseTeamSession({ accessMode: 'lan', repositories: ['example-team/product-platform', 'example-team/product-webapp-handoff'] })).toEqual({
       accessMode: 'lan',
-      repositories: ['product-platform'],
+      repositories: ['product-platform', 'product-webapp-handoff'],
     })
     expect(readTeamAccessMode({ accessMode: 'lan' })).toBe('lan')
     expect(readTeamAccessMode({})).toBeUndefined()
   })
 
   it('keeps a direct review link for every configured repository', () => {
-    for (const repository of ['product-platform', 'product-international', 'product-miniapp']) {
+    for (const repository of ['product-platform', 'product-international', 'product-miniapp', 'product-webapp-handoff']) {
       const pathname = `/gh/example-team/${repository}/1234`
       const search = '?commit=abc'
       const [, query] = teamLoginUrl({ pathname, search }).split('?')

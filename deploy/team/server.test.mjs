@@ -193,6 +193,7 @@ async function fixture(t, { aiRuntime, modelCatalog, accessMode, lanGatewayKey, 
 
   return {
     call, login, start, finish, upstream,
+    advanceTime: milliseconds => { now += milliseconds },
     revoke: path => {
       if (path) authorized.delete(path)
       else authorized.clear()
@@ -662,5 +663,35 @@ test('rejects a stale head before starting and drops analysis when the base move
   const failed = await pollAnalysis(site, analysis, headers)
   assert.equal(failed.status, 200)
   assert.deepEqual(JSON.parse(failed.body), { state: 'failed', error: 'Pull request changed. Reload the pull request.' })
+  assert.equal(starts, 1)
+})
+
+test('retains an analysis result for exactly eight hours', async t => {
+  const hour = 60 * 60_000
+  const result = { overallSummary: 'Cached grouping' }
+  let starts = 0
+  const site = await fixture(t, {
+    accessMode: 'lan', lanGatewayKey: fixtureGatewayKey,
+    aiRuntime: mockRuntime(async () => {
+      starts++
+      return { result, transcript: [] }
+    }),
+    modelCatalog: mockCatalog([DEFAULT_REVIEW_MODEL]),
+  })
+  const headers = { 'X-Pulls-Review-Access': fixtureGatewayKey, Origin: origin }
+  assert.equal((await site.call(analysis, { method: 'POST', headers })).status, 202)
+  assert.equal((await pollAnalysis(site, analysis, headers)).status, 200)
+
+  site.advanceTime(hour + 1)
+  const afterOneHour = await site.call(analysis, { headers })
+  assert.equal(afterOneHour.status, 200)
+  assert.deepEqual(JSON.parse(afterOneHour.body), { state: 'completed', result, transcript: [] })
+
+  site.advanceTime(7 * hour - 2)
+  assert.equal((await site.call(analysis, { headers })).status, 200)
+  site.advanceTime(1)
+  const expired = await site.call(analysis, { headers })
+  assert.equal(expired.status, 404)
+  assert.deepEqual(JSON.parse(expired.body), { state: 'idle' })
   assert.equal(starts, 1)
 })

@@ -35,7 +35,8 @@ function hasModel(catalog: Catalog, id: string) {
 }
 
 function availableDefault(catalog: Catalog) {
-  return catalog.models.find(({ id, source }) => id === catalog.defaultModel && !isProxyModel(id, source))?.id ?? ''
+  const localModels = catalog.models.filter(({ id, source }) => !isProxyModel(id, source))
+  return localModels.find(({ id }) => id === catalog.defaultModel)?.id ?? localModels[0]?.id ?? ''
 }
 
 const requestedModel = computed(() => {

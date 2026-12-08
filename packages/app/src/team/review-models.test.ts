@@ -78,3 +78,19 @@ it('offers CLIProxy during a local outage without selecting it automatically', a
   await nextTick()
   expect(localStorage.getItem('diffs:team-review-model')).toBeNull()
 })
+
+it('uses an available local model until the configured default returns', async () => {
+  const defaultModel = 'inkling-2-mini'
+  const models = [{ id: 'cliproxy:remote-model', source: 'cliproxy' }, { id: 'replacement-local-model', source: 'lm' }]
+  vi.stubGlobal('fetch', vi.fn()
+    .mockResolvedValueOnce(Response.json({ defaultModel, models }))
+    .mockResolvedValueOnce(Response.json({ defaultModel, models: [...models, { id: defaultModel, source: 'lm' }] })))
+
+  const { load, selectedModel } = useTeamReviewModels()
+  await load(true)
+  expect(selectedModel.value).toBe('replacement-local-model')
+  expect(localStorage.getItem('diffs:team-review-model')).toBeNull()
+
+  await load(true)
+  expect(selectedModel.value).toBe(defaultModel)
+})

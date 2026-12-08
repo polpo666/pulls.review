@@ -33,7 +33,7 @@ async function mountTeam(session: () => Response) {
 }
 
 it('opens allowlisted repositories on an identity-free LAN session', async () => {
-  const repositories = ['product-platform', 'product-international', 'product-miniapp', 'product-webapp-handoff']
+  const repositories = ['product-platform', 'product-international', 'product-miniapp', 'product-webapp-intl']
   const wrapper = await mountTeam(() => Response.json({
     accessMode: 'lan',
     repositories: repositories.map(repository => `example-team/${repository}`),

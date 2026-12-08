@@ -15,7 +15,7 @@ const apiPrefix = '/api/github'
 const repo = '/repos/example-team/product-platform'
 const intl = '/repos/example-team/product-international'
 const weapp = '/repos/example-team/product-miniapp'
-const handoff = '/repos/example-team/product-webapp-handoff'
+const handoff = '/repos/example-team/product-webapp-intl'
 const repos = new Map([[repo, 1000000001], [intl, 1000000002], [weapp, 1000000003], [handoff, 1000000004]])
 const repositoryNames = [...repos.keys()].map(path => path.slice('/repos/'.length))
 const pr = repo + '/pulls/1234'
@@ -348,13 +348,13 @@ test('scopes installation tokens per repo and honors partial access and revocati
   assert.equal((await testSite.call(apiPrefix + pr, { headers })).status, 200)
   assert.equal((await testSite.call(apiPrefix + intl + '/pulls/1234', { headers })).status, 200)
   const handoffSearch = new URLSearchParams({
-    q: 'repo:example-team/product-webapp-handoff is:pr is:open', sort: 'updated', order: 'desc', per_page: '100', page: '1',
+    q: 'repo:example-team/product-webapp-intl is:pr is:open', sort: 'updated', order: 'desc', per_page: '100', page: '1',
   })
   assert.equal((await testSite.call(apiPrefix + '/search/issues?' + handoffSearch, { headers })).status, 200)
   assert.equal((await testSite.call(apiPrefix + handoff + '/pulls/1234', { headers })).status, 200)
   assert.deepEqual(testSite.upstream.filter(item => item.address.endsWith('/access_tokens')).map(item => JSON.parse(item.options.body).repository_ids), [[1000000001], [1000000002], [1000000004]])
   testSite.revoke(intl)
-  assert.deepEqual((await session()).repositories, ['example-team/product-platform', 'example-team/product-webapp-handoff'])
+  assert.deepEqual((await session()).repositories, ['example-team/product-platform', 'example-team/product-webapp-intl'])
   assert.equal((await testSite.call(apiPrefix + intl + '/pulls/1234', { headers })).status, 404)
   assert.equal((await testSite.call(apiPrefix + pr, { headers })).status, 200)
 })

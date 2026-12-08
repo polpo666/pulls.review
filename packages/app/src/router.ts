@@ -1,6 +1,6 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import { routes } from './source-routes'
-import { isTeamRepository, TEAM_OWNER } from './team/repository'
+import { isTeamRepository, renamedTeamRepositoryPath, TEAM_OWNER } from './team/repository'
 
 const diffRoutes = routes(() => import('./pages-web/gh/[owner]/[repo]/diff.vue'))
 
@@ -26,6 +26,9 @@ export const router = createRouter({
 
 if (import.meta.env.PR_TEAM) {
   router.beforeEach((to) => {
+    const renamed = renamedTeamRepositoryPath(to.path)
+    if (renamed)
+      return { path: renamed, query: to.query, hash: to.hash, replace: true }
     if (to.name !== 'team-home' && (to.params.owner !== TEAM_OWNER || !isTeamRepository(to.params.repo)))
       return '/'
   })

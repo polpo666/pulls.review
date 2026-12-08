@@ -14,7 +14,7 @@ const REPOSITORIES = new Map([
   [OWNER + '/product-platform', 1000000001],
   [OWNER + '/product-international', 1000000002],
   [OWNER + '/product-miniapp', 1000000003],
-  [OWNER + '/product-webapp-handoff', 1000000004],
+  [OWNER + '/product-webapp-intl', 1000000004],
 ])
 const APP_PERMISSIONS = { contents: 'read', pull_requests: 'read' }
 const SESSION_COOKIE = '__Host-cr-session'

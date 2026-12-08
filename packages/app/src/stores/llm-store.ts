@@ -47,7 +47,7 @@ export function createLlmStore(opts: LlmStoreOptions): DiffsStoreLlm & { restore
     opts.setResult(result)
     const key = opts.getCacheKey()
     if (key && !opts.runner.restore)
-      await opts.cache.diffs.setAnalyzedResult(key, 'llm', result)
+      await opts.cache.diffs.setAnalyzedResult(key, 'llm', result, opts.diff.value?.head?.sha)
   }
 
   const { runner } = opts
